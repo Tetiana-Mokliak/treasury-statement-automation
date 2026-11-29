@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from preview_special_receipts import receipt_column
 from sdo_mvp import resolve_kekv, reconcile
 from tuition_preview import tuition_preview
 
@@ -27,6 +28,20 @@ class SyntheticTests(unittest.TestCase):
         self.assertEqual(resolve_kekv({"purpose": "КЕКВ2120", "kekv": "0000"}), "2120")
         with self.assertRaises(ValueError):
             resolve_kekv({"purpose": "КЕКВ2120", "kekv": "2111"})
+
+    def test_special_receipt_without_certificate(self):
+        self.assertEqual(receipt_column("Умовне призначення"), "C")
+        self.assertEqual(receipt_column(""), "C")
+
+    def test_natural_certificate_with_variable_amount(self):
+        for amount in ("12.34", "987.65"):
+            with self.subTest(amount=amount):
+                purpose = f"Дов.надх.у НФ;ККД:25020100-{amount};КЕКВ:3110-{amount}"
+                self.assertEqual(receipt_column(purpose), "D")
+
+    def test_incomplete_natural_certificate(self):
+        with self.assertRaisesRegex(ValueError, "Неповні"):
+            receipt_column("Дов.надх.у НФ;ККД:25020100-12.34")
 
     def test_statement_reconciliation(self):
         d = Decimal
