@@ -12,7 +12,7 @@ from read_sdo_pdf import read_pdf
 from sdo_mvp import ZERO, date, load_accounts, money, resolve_kekv
 
 
-def preview_expenses(accounts, rows):
+def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касові видатки"):
     operations = defaultdict(set)
     for day, account, operation, _, _, debit, credit, purpose, _, fields, recipient in rows:
         _, codes = fields
@@ -28,7 +28,7 @@ def preview_expenses(accounts, rows):
             yield day, account, operation, "", "", "", "", "", "IBAN потребує перевірки", ""
             continue
         program, fund, account_kkd = matches[0]
-        if account_kkd or fund != "0":
+        if account_kkd or fund != target_fund:
             continue
         if len(versions) != 1:
             yield day, account, operation, program, "", "", "", "", "Суперечливий повтор", ""
@@ -48,7 +48,7 @@ def preview_expenses(accounts, rows):
         except ValueError as error:
             reason = str(error)
         else:
-            book = f"Касові видатки ({day:%m}).xlsx"
+            book = f"{book_title} ({day:%m}).xlsx"
             if kekv == "2111" and re.search(
                 r"\b(?:зароб[іi]тн\w*\s+плат\w*|зарплат\w*|проф[\s-]*внеск\w*)\b",
                 purpose,
