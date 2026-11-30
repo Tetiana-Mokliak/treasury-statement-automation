@@ -23,7 +23,24 @@ DOCUMENT_FRAGMENT = re.compile(r"([ \t]*)([A-Za-z0-9@./_-]+)[ \t]*")
 COUNTERPARTY = re.compile(r"(?m)^Код та назва (?:платника|отримувача):[^\n]*\n")
 
 
-def read_pdf(path, *, include_counterparty=False, include_funding_fields=False):
+def payer_name(details):
+    label = re.search(r'(?m)^Код та назва платника:[ \t]*[0-9]+[ \t]*([^\n]*)', details)
+    if not label:
+        return ""
+    name = label[1].strip()
+    if name:
+        return " ".join(name.split())
+
+    preceding = details[:label.start()].rstrip().rsplit("\n", 1)[-1].strip()
+    following = details[label.end():].lstrip().split("\n", 1)[0].strip()
+    if (preceding.casefold() == "товариство з обмеженою відповідальністю"
+            and re.fullmatch(r'["«][^"»]+["»]', following)):
+        return f"ТОВ «{following[1:-1]}»"
+    return ""
+
+
+def read_pdf(path, *, include_counterparty=False, include_funding_fields=False,
+             include_payer_name=False):
     result = subprocess.run(
         ["pdftotext", "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
         capture_output=True,
@@ -86,6 +103,8 @@ def read_pdf(path, *, include_counterparty=False, include_funding_fields=False):
                 payer = re.search(r"(?m)^[ \t]*Код та назва платника:[ \t]*\d+[ \t]+([^\n]+)", details)
                 codes = re.findall(r"(?m)^[ \t]*КЕКВ[ \t]+(\d{4})[ \t]*$", purpose_text)
                 row.append((payer[1].strip() if payer else "", tuple(codes)))
+            if include_payer_name:
+                row.append(payer_name(details))
             yield row
 
 

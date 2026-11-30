@@ -8,6 +8,7 @@ from io import BytesIO
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.comments import Comment
 from openpyxl.cell.cell import MergedCell
 
 from sdo_mvp import ZERO, date, money
@@ -61,7 +62,7 @@ def add_general_row(sheet, day, kekv, amount, description):
 
 
 def write_copy(source, destination, postings, *, book_title="Надходження",
-               description_prefix="Фінансування", reject_existing=False):
+               description_prefix="Фінансування", reject_existing=False, descriptions=None):
     if destination.suffix.lower() != ".xlsx":
         raise ValueError("Нова копія має бути у форматі XLSX.")
     book = load_workbook(source)
@@ -71,20 +72,29 @@ def write_copy(source, destination, postings, *, book_title="Надходжен�
                 raise ValueError("Підсумки мають належати місяцю вибраної книги.")
             try:
                 sheet = book[program]
-                description = f"{description_prefix} · {operation}"
+                previous_description = f"{description_prefix} · {operation}"
+                description = previous_description if descriptions is None else descriptions[day, program, operation]
+                marker = f"{description_prefix} · {operation}"
                 if reject_existing:
-                    for row, (recorded_day, recorded_description) in enumerate(
-                        sheet.iter_rows(min_row=4, max_row=41, max_col=2, values_only=True), 4
+                    for row, (day_cell, description_cell) in enumerate(
+                        sheet.iter_rows(min_row=4, max_row=41, max_col=2), 4
                     ):
-                        if recorded_description != description:
+                        comment = description_cell.comment
+                        if (description_cell.value != previous_description
+                                and (comment is None or comment.text != marker)):
                             continue
+                        recorded_day = day_cell.value
                         if isinstance(recorded_day, datetime):
                             recorded_day = recorded_day.date()
                         if isinstance(recorded_day, str):
                             recorded_day = date(recorded_day.strip())
                         if recorded_day == day:
                             raise ValueError(f"Операцію вже знайдено в рядку {row}.")
-                add_general_row(sheet, day, kekv, amount, description)
+                row = add_general_row(sheet, day, kekv, amount, description)
+                if descriptions is not None:
+                    cell = sheet.cell(row, 2)
+                    cell.data_type = "s"
+                    cell.comment = Comment(marker, "СДО")
             except (KeyError, ValueError) as error:
                 raise ValueError(
                     f"{day:%d.%m.%Y} | КПКВ {program} | КЕКВ {kekv} | {operation} | {error}"

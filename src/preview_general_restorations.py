@@ -15,13 +15,19 @@ RESTORATION = re.compile(r"\bвідновлення\s+касових\s+вида�
 LATIN_I = str.maketrans({"i": "і", "ï": "ї"})
 
 
-def preview_restorations(accounts, rows):
+def preview_restorations(accounts, rows, *, include_description=False):
+    returns = defaultdict(dict)
     grouped = defaultdict(set)
-    for day, account, operation, document, _, debit, credit, purpose, _, counterparty, fields in rows:
+    for day, account, operation, document, _, debit, credit, purpose, _, counterparty, fields, *extra in rows:
         if not operation.endswith(("C", "D")):
             continue
         _, codes = fields
         key = (date(day), account, operation[:-1])
+        if (include_description and operation.endswith("C") and counterparty != account
+                and not money(debit) and money(credit) > ZERO
+                and re.search(r"\bповернення\s+коштів\b", purpose.casefold().translate(LATIN_I))):
+            matches = returns[key[0], account, money(credit)]
+            matches.setdefault(operation, set()).add((purpose, extra[0] if extra else ""))
         grouped[key].add((operation, document, money(debit), money(credit),
                           purpose, counterparty, codes))
 
@@ -64,7 +70,22 @@ def preview_restorations(accounts, rows):
             continue
 
         book = f"Касові видатки ({day:%m}).xlsx"
-        postings.append((day, program, kekv, -credit, book, credit_op, credit_doc))
+        posting = (day, program, kekv, -credit, book, credit_op, credit_doc)
+        if include_description:
+            candidates = returns.get((day, account, credit), {})
+            if len(candidates) != 1 or len(next(iter(candidates.values()))) != 1:
+                issues.append((*key, "Немає однозначного повернення для опису"))
+                continue
+            return_purpose, payer = next(iter(next(iter(candidates.values()))))
+            contracts = set(re.findall(
+                r"\bдог(?:овір|овором|овору)?\.?\s*№\s*([0-9A-Za-zА-Яа-яІіЇїЄє/_-]+)",
+                return_purpose, re.IGNORECASE
+            ))
+            if len(contracts) != 1 or not payer:
+                issues.append((*key, "Номер договору або контрагент потребує перевірки"))
+                continue
+            posting += (f"Відновлення касових видатків за договором № {contracts.pop()} ({payer})",)
+        postings.append(posting)
 
     return postings, issues
 
@@ -75,18 +96,19 @@ def main():
     parser.add_argument("accounts", type=Path, help="Довідник рахунків XLSX")
     args = parser.parse_args()
     try:
-        rows = list(read_pdf(args.statement, include_counterparty=True, include_funding_fields=True))
+        rows = list(read_pdf(args.statement, include_counterparty=True, include_funding_fields=True,
+                             include_payer_name=True))
         if not rows:
             raise ValueError("У PDF не знайдено операцій")
-        postings, issues = preview_restorations(load_accounts(args.accounts), rows)
+        postings, issues = preview_restorations(load_accounts(args.accounts), rows, include_description=True)
     except (OSError, ValueError, KeyError, CalledProcessError) as error:
         parser.exit(1, f"Перегляд зупинено: {error}\n")
 
     table = csv.writer(sys.stdout, delimiter=";")
-    table.writerow(["Дата за", "КПКВ", "КЕКВ", "Сума", "Книга", "Тип операції", "Номер документа"])
-    for day, program, kekv, amount, book, operation, document in postings:
+    table.writerow(["Дата за", "КПКВ", "КЕКВ", "Сума", "Книга", "Тип операції", "Номер документа", "Зміст"])
+    for day, program, kekv, amount, book, operation, document, description in postings:
         table.writerow([day.strftime("%d.%m.%Y"), program, kekv,
-                        f"{amount:.2f}".replace(".", ","), book, operation, document])
+                        f"{amount:.2f}".replace(".", ","), book, operation, document, description])
     for day, account, reference, reason in issues:
         print(f"{day:%d.%m.%Y} | {account} | {reference} | {reason}", file=sys.stderr)
 
