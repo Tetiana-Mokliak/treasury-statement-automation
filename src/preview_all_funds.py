@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -34,6 +35,29 @@ def read_folder(folder):
         if not rows:
             raise ValueError(f"{path.name}: у PDF не знайдено операцій.")
         yield from rows
+
+
+UTILITY_REIMBURSEMENT = re.compile(
+    r"\bвідшкод[а-яіїєґ]*\b.*\b(?:вод[аиу]\b|водопостач\w*|водовідвед\w*|електроенерг\w*)"
+)
+
+
+def utility_reimbursements(accounts, rows):
+    versions = defaultdict(set)
+    for row in rows:
+        key = (date(row[0]), row[1], row[2])
+        versions[key].add((money(row[5]), money(row[6]), row[7], row[9]))
+
+    for (day, account, operation), variants in versions.items():
+        if len(variants) != 1 or not operation.endswith("C"):
+            continue
+        debit, credit, purpose, payer = next(iter(variants))
+        payer_matches = accounts.get(payer, [])
+        if debit or credit <= 0 or len(payer_matches) != 1 or payer_matches[0][2] != "25010300":
+            continue
+        normalized = purpose.casefold().replace("i", "і").replace("ï", "ї")
+        if UTILITY_REIMBURSEMENT.search(normalized):
+            yield day, account, operation, credit, purpose
 
 
 def preview_all(accounts, rows):
@@ -107,6 +131,11 @@ def preview_all(accounts, rows):
         add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "C",
             amount=amount, description="Плата за навчання за день")
     included.update((day, account, operation) for day, account, operation, _ in issues)
+    for day, account, operation, amount, purpose in utility_reimbursements(accounts, funds["2"]):
+        program = accounts[account][0][0]
+        add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "E",
+            amount=amount, operation=operation, description=purpose, account=account)
+        included.add((day, account, operation))
     for row in funds["2"]:
         day, account, operation = date(row[0]), row[1], row[2]
         key = (day, account, operation)
