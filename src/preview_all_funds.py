@@ -63,6 +63,7 @@ def utility_reimbursements(accounts, rows):
 def preview_all(accounts, rows):
     funds = defaultdict(list)
     raw = {}
+    separate = defaultdict(set)
     output = []
 
     def add(day, form, program="", book="", column="", kekv="", amount=None,
@@ -84,6 +85,9 @@ def preview_all(accounts, rows):
         program, fund, kkd = matches[0]
         if kkd or not (debit or credit):
             continue
+        if fund == "9":
+            separate[key].add((program, debit, credit, row[7]))
+            continue
         if fund not in FORMS:
             if key not in raw:
                 add(day, "", program, operation=operation, status=REVIEW,
@@ -91,6 +95,15 @@ def preview_all(accounts, rows):
             raw[key] = row
             continue
         funds[fund].append(row)
+
+    for (day, account, operation), versions in separate.items():
+        if len(versions) != 1:
+            add(day, "Фонд 9", operation=operation, status=REVIEW,
+                reason="Суперечливі дані операції фонду 9", account=account)
+            continue
+        program, debit, credit, purpose = next(iter(versions))
+        add(day, "Фонд 9", program, amount=credit or debit, operation=operation,
+            description=purpose, status="Окремий облік", account=account)
 
     def add_issues(form, issues):
         for day, account, operation, reason in issues:
