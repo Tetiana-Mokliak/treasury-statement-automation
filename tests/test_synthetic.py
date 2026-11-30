@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from preview_general_restorations import preview_restorations
 from preview_special_receipts import natural_expenses, receipt_column
 from sdo_mvp import resolve_kekv, reconcile
 from tuition_preview import tuition_preview
@@ -52,6 +53,22 @@ class SyntheticTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "не збігається"):
             natural_expenses(purpose, Decimal("1501"))
+
+    def test_general_restoration_pair(self):
+        own = "UA000000000000000000000000003"
+        accounts = {own: [("1234567", "0", "")]}
+        purpose = "вiдновлення касових видаткiв на КЕКВ 2210"
+        debit = ["05.01.2027", own, "DEMO1D", "1", "05.01.2027",
+                 "12,34", "0", purpose, 1, own, ("", ("0000",))]
+        credit = ["05.01.2027", own, "DEMO1C", "1", "05.01.2027",
+                  "0", "12,34", purpose, 1, own, ("", ("2210",))]
+        postings, issues = preview_restorations(accounts, [debit, credit, credit])
+        self.assertFalse(issues)
+        self.assertEqual(len(postings), 1)
+        self.assertEqual(postings[0][1:4], ("1234567", "2210", Decimal("-12.34")))
+        postings, issues = preview_restorations(accounts, [credit])
+        self.assertFalse(postings)
+        self.assertIn("пари", issues[0][-1])
 
     def test_statement_reconciliation(self):
         d = Decimal
