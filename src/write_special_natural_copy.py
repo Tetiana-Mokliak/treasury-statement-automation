@@ -87,6 +87,38 @@ def add_row(sheet, day, description, amount, column, *, expense):
     raise ValueError(f"{sheet.title}: немає вільного рядка для колонки {column}.")
 
 
+def add_certificate(income, expense, day, program, operation, total, expenses,
+                    income_book, expense_book):
+    income_sheet, expense_sheet = income[program], expense[program]
+    if (income_sheet["A1"].value != "Дата"
+            or income_sheet["D1"].value != "Благодійні внески, гранти та дарунки: натуральна форма"
+            or income_sheet["A44"].value != "Разом за місяць"
+            or expense_sheet["A1"].value != "Дата"
+            or expense_sheet["C1"].value != "Форма операції"
+            or expense_sheet["A42"].value != "Разом за місяць"):
+        raise ValueError(f"{program}: структура книг відрізняється від шаблонів 4-2м.")
+
+    description = f"Натуральна довідка · {operation}"
+    existing = [
+        f"{name} | КПКВ {program} | рядок {row}"
+        for name, sheet, first, last in (
+            (income_book, income_sheet, 3, 43),
+            (expense_book, expense_sheet, 4, 41),
+        )
+        for row in find_existing_rows(sheet, day, description, first, last)
+    ]
+    if existing:
+        locations = "\n".join(existing)
+        raise ValueError(f"Натуральну довідку вже знайдено:\n{locations}")
+
+    add_row(income_sheet, day, description, total, 4, expense=False)
+    for code, amount in expenses.items():
+        columns = [cell.column for cell in expense_sheet[2][3:] if str(cell.value).strip() == code]
+        if len(columns) != 1:
+            raise ValueError(f"{expense_book} | КПКВ {program} | КЕКВ {code}: немає однозначної колонки.")
+        add_row(expense_sheet, day, description, amount, columns[0], expense=True)
+
+
 def write_copies(preview, income_source, expense_source, destination):
     day, program, operation, total, expenses, income_book, expense_book = read_certificate(preview)
     if income_source.name != income_book or expense_source.name != expense_book:
@@ -99,34 +131,8 @@ def write_copies(preview, income_source, expense_source, destination):
         stack.callback(income.close)
         expense = load_workbook(expense_source)
         stack.callback(expense.close)
-        income_sheet, expense_sheet = income[program], expense[program]
-        if (income_sheet["A1"].value != "Дата"
-                or income_sheet["D1"].value != "Благодійні внески, гранти та дарунки: натуральна форма"
-                or income_sheet["A44"].value != "Разом за місяць"
-                or expense_sheet["A1"].value != "Дата"
-                or expense_sheet["C1"].value != "Форма операції"
-                or expense_sheet["A42"].value != "Разом за місяць"):
-            raise ValueError(f"{program}: структура книг відрізняється від шаблонів 4-2м.")
-
-        description = f"Натуральна довідка · {operation}"
-        existing = [
-            f"{name} | КПКВ {program} | рядок {row}"
-            for name, sheet, first, last in (
-                (income_book, income_sheet, 3, 43),
-                (expense_book, expense_sheet, 4, 41),
-            )
-            for row in find_existing_rows(sheet, day, description, first, last)
-        ]
-        if existing:
-            locations = "\n".join(existing)
-            raise ValueError(f"Натуральну довідку вже знайдено:\n{locations}")
-
-        add_row(income_sheet, day, description, total, 4, expense=False)
-        for code, amount in expenses.items():
-            columns = [cell.column for cell in expense_sheet[2][3:] if str(cell.value).strip() == code]
-            if len(columns) != 1:
-                raise ValueError(f"{expense_book} | КПКВ {program} | КЕКВ {code}: немає однозначної колонки.")
-            add_row(expense_sheet, day, description, amount, columns[0], expense=True)
+        add_certificate(income, expense, day, program, operation, total, expenses,
+                        income_book, expense_book)
 
         with TemporaryDirectory(dir=destination.parent) as temporary:
             staged = Path(temporary) / "result"
