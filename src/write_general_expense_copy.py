@@ -10,7 +10,7 @@ from write_general_funding_copy import write_copy
 
 
 def read_expenses(path):
-    postings = []
+    postings, descriptions = [], {}
     with path.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream, delimiter=";"):
             if row["Результат перевірки"] != "Касовий видаток":
@@ -23,10 +23,14 @@ def read_expenses(path):
             if (not re.fullmatch(r"[0-9]{7}", program) or kekv != "2111"
                     or amount <= ZERO or not re.fullmatch(r"\S+D", operation)):
                 raise ValueError(f"Некоректні дані касового видатку: {operation}")
+            description = row["Зміст"].strip()
+            if not description:
+                raise ValueError(f"Потрібен погоджений зміст касового видатку: {operation}")
+            descriptions[day, program, operation] = description
             postings.append((day, program, kekv, amount, operation))
     if not postings:
         raise ValueError("У таблиці немає рядків із позначкою «Касовий видаток».")
-    return postings
+    return postings, descriptions
 
 
 def main():
@@ -36,9 +40,10 @@ def main():
     parser.add_argument("destination", type=Path, help="Шлях до нової копії XLSX")
     args = parser.parse_args()
     try:
-        postings = read_expenses(args.preview)
+        postings, descriptions = read_expenses(args.preview)
         write_copy(args.source, args.destination, postings,
-                   book_title="Касові видатки", description_prefix="Касовий видаток")
+                   book_title="Касові видатки", description_prefix="Касовий видаток", descriptions=descriptions,
+                   reject_existing=True)
     except (OSError, ValueError, KeyError, csv.Error) as error:
         parser.exit(1, f"Запис зупинено: {error}\n")
     print(f"{args.destination} | Записано операцій: {len(postings)}")

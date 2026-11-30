@@ -23,8 +23,8 @@ DOCUMENT_FRAGMENT = re.compile(r"([ \t]*)([A-Za-z0-9@./_-]+)[ \t]*")
 COUNTERPARTY = re.compile(r"(?m)^Код та назва (?:платника|отримувача):[^\n]*\n")
 
 
-def payer_name(details):
-    label = re.search(r'(?m)^Код та назва платника:[ \t]*[0-9]+[ \t]*([^\n]*)', details)
+def payer_name(details, *, role="платника"):
+    label = re.search(rf'(?m)^Код та назва {role}:[ \t]*[0-9]+[ \t]*([^\n]*)', details)
     if not label:
         return ""
     name = label[1].strip()
@@ -40,7 +40,7 @@ def payer_name(details):
 
 
 def read_pdf(path, *, include_counterparty=False, include_funding_fields=False,
-             include_payer_name=False):
+             include_payer_name=False, include_recipient_name=False):
     result = subprocess.run(
         ["pdftotext", "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
         capture_output=True,
@@ -105,6 +105,8 @@ def read_pdf(path, *, include_counterparty=False, include_funding_fields=False,
                 row.append((payer[1].strip() if payer else "", tuple(codes)))
             if include_payer_name:
                 row.append(payer_name(details))
+            if include_recipient_name:
+                row.append(payer_name(details, role="отримувача"))
             yield row
 
 

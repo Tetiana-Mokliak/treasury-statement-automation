@@ -14,28 +14,28 @@ from sdo_mvp import ZERO, date, load_accounts, money, resolve_kekv
 
 def preview_expenses(accounts, rows):
     operations = defaultdict(set)
-    for day, account, operation, _, _, debit, credit, purpose, page, fields in rows:
+    for day, account, operation, _, _, debit, credit, purpose, _, fields, recipient in rows:
         _, codes = fields
         operations[date(day), account, operation].add(
-            (money(debit), money(credit), purpose, codes)
+            (money(debit), money(credit), purpose, codes, recipient)
         )
 
     for (day, account, operation), versions in sorted(operations.items()):
-        if not any(debit > ZERO for debit, _, _, _ in versions):
+        if not any(debit > ZERO for debit, _, _, _, _ in versions):
             continue
         matches = accounts.get(account, [])
         if len(matches) != 1:
-            yield day, account, operation, "", "", "", "", "", "IBAN потребує перевірки"
+            yield day, account, operation, "", "", "", "", "", "IBAN потребує перевірки", ""
             continue
         program, fund, account_kkd = matches[0]
         if account_kkd or fund != "0":
             continue
         if len(versions) != 1:
-            yield day, account, operation, program, "", "", "", "", "Суперечливий повтор"
+            yield day, account, operation, program, "", "", "", "", "Суперечливий повтор", ""
             continue
 
-        debit, credit, purpose, codes = next(iter(versions))
-        kekv = book = ""
+        debit, credit, purpose, codes, recipient = next(iter(versions))
+        kekv = book = description = ""
         try:
             if credit or not operation.endswith("D") or debit <= ZERO:
                 raise ValueError("Суми та тип операції потребують перевірки")
@@ -54,11 +54,19 @@ def preview_expenses(accounts, rows):
                 purpose,
                 re.IGNORECASE,
             ):
-                reason = "Касовий видаток"
+                payment = re.sub(
+                    r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*[0-9]{4}\s*[;,]\s*",
+                    "", purpose,
+                ).strip()
+                if recipient and payment:
+                    description = f"{payment} ({recipient})"
+                    reason = "Касовий видаток"
+                else:
+                    reason = "Потрібно підтвердити зміст оплати або назву отримувача"
             else:
                 reason = "Підтвердити, що це касовий видаток"
 
-        yield day, account, operation, program, kekv, debit, book, purpose, reason
+        yield day, account, operation, program, kekv, debit, book, purpose, reason, description
 
 
 def main():
@@ -67,7 +75,7 @@ def main():
     parser.add_argument("accounts", type=Path, help="Довідник рахунків XLSX")
     args = parser.parse_args()
     try:
-        rows = list(read_pdf(args.statement, include_funding_fields=True))
+        rows = list(read_pdf(args.statement, include_funding_fields=True, include_recipient_name=True))
         if not rows:
             raise ValueError("У PDF не знайдено операцій")
         candidates = list(preview_expenses(load_accounts(args.accounts), rows))
@@ -75,11 +83,11 @@ def main():
         parser.exit(1, f"Перегляд зупинено: {error}\n")
     table = csv.writer(sys.stdout, delimiter=";")
     table.writerow(["Дата за", "Рахунок", "Тип операції", "КПКВ", "КЕКВ", "Сума",
-                    "Можлива книга", "Призначення", "Результат перевірки"])
-    for day, account, operation, program, kekv, amount, book, purpose, reason in candidates:
+                    "Можлива книга", "Призначення", "Результат перевірки", "Зміст"])
+    for day, account, operation, program, kekv, amount, book, purpose, reason, description in candidates:
         displayed = f"{amount:.2f}".replace(".", ",") if amount != "" else ""
         table.writerow([day.strftime("%d.%m.%Y"), account, operation, program, kekv,
-                        displayed, book, purpose, reason])
+                        displayed, book, purpose, reason, description])
 
 
 if __name__ == "__main__":
