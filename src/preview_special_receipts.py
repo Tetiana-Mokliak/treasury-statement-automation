@@ -1,4 +1,4 @@
-"""Попередній перегляд благодійних надходжень 4-2м з одного PDF."""
+"""Попередній перегляд благодійних надходжень 4-2м з PDF або папки."""
 
 import argparse
 import csv
@@ -105,15 +105,36 @@ def preview_receipts(accounts, rows, *, include_expenses=False):
     return postings, issues
 
 
+def read_preview_rows(source):
+    if source.is_dir():
+        statements = sorted(
+            path for path in source.iterdir()
+            if path.is_file() and path.suffix.lower() == ".pdf"
+        )
+        if not statements:
+            raise ValueError(f"{source}: у папці немає PDF.")
+    else:
+        statements = [source]
+
+    rows = []
+    for statement in statements:
+        try:
+            entries = list(read_pdf(statement, include_counterparty=True))
+        except (OSError, ValueError, CalledProcessError) as error:
+            raise ValueError(f"{statement.name}: не вдалося прочитати PDF ({error}).") from error
+        if not entries:
+            raise ValueError(f"{statement.name}: у PDF не знайдено операцій.")
+        rows.extend(entries)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("statement", type=Path, help="Один PDF СДО")
+    parser.add_argument("statement", type=Path, help="PDF СДО або папка з PDF")
     parser.add_argument("accounts", type=Path, help="Довідник рахунків XLSX")
     args = parser.parse_args()
     try:
-        rows = list(read_pdf(args.statement, include_counterparty=True))
-        if not rows:
-            raise ValueError("У PDF не знайдено операцій")
+        rows = read_preview_rows(args.statement)
         postings, issues, expenses = preview_receipts(
             load_accounts(args.accounts), rows, include_expenses=True
         )
