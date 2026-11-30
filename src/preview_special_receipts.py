@@ -59,7 +59,7 @@ def natural_expenses(purpose, receipt_amount):
     return sorted(totals.items())
 
 
-def preview_receipts(accounts, rows, *, include_expenses=False):
+def preview_receipts(accounts, rows, *, include_expenses=False, natural_sources=None):
     operations = defaultdict(set)
     for day, account, operation, _, _, debit, credit, purpose, _, payer in rows:
         operations[date(day), account, operation].add(
@@ -97,6 +97,8 @@ def preview_receipts(accounts, rows, *, include_expenses=False):
             continue
         book = f"Надходження ІД ({day:%m}).xlsx"
         postings.append((day, program, book, column, credit, operation))
+        if column == "D" and natural_sources is not None:
+            natural_sources.add(key)
         expense_book = f"Касові видатки ІД ({day:%m}).xlsx"
         expenses.extend((day, program, expense_book, code, amount, operation)
                         for code, amount in allocation)

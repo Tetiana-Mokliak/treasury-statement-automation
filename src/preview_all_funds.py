@@ -60,6 +60,47 @@ def utility_reimbursements(accounts, rows):
             yield day, account, operation, credit, purpose
 
 
+def natural_debit_statuses(accounts, rows, natural_sources):
+    credits = defaultdict(set)
+    debits = defaultdict(set)
+    for row in rows:
+        day, account, operation = date(row[0]), row[1], row[2]
+        program = accounts[account][0][0]
+        key = (day, account, operation)
+        document = row[3].strip()
+        debit, credit = money(row[5]), money(row[6])
+        if key in natural_sources:
+            credits[key].add((day, account, program, document, credit))
+        if operation.endswith("D") and debit > 0:
+            debits[key].add(((day, account, program, document, debit), credit,
+                             row[7], row[9]))
+
+    credit_index = defaultdict(set)
+    debit_index = defaultdict(set)
+    for key, variants in credits.items():
+        if len(variants) == 1:
+            match, = variants
+            if match[3]:
+                credit_index[match].add(key)
+    for key, variants in debits.items():
+        for match, _, _, _ in variants:
+            debit_index[match].add(key)
+
+    for key, variants in debits.items():
+        if len(variants) != 1:
+            yield key, None, "", False, "Суперечливий повтор дебету 4-2м"
+            continue
+        (match, credit, purpose, _), = variants
+        _, _, _, document, amount = match
+        linked = (
+            bool(document) and not credit
+            and len(credit_index[match]) == 1 and len(debit_index[match]) == 1
+        )
+        reason = (f"Довідка № {document}" if linked
+                  else "Дебет 4-2м: немає однозначного зв’язку з натуральною довідкою")
+        yield key, amount, purpose, linked, reason
+
+
 def preview_all(accounts, rows):
     funds = defaultdict(list)
     raw = {}
@@ -173,8 +214,10 @@ def preview_all(accounts, rows):
                 description=row[7], status=REVIEW,
                 reason="Операція поза погодженим підсумком плати за навчання", account=account)
 
+    natural_sources = set()
     receipts, issues, expenses = preview_receipts(
-        accounts, (row[:10] for row in funds["3"]), include_expenses=True
+        accounts, (row[:10] for row in funds["3"]), include_expenses=True,
+        natural_sources=natural_sources,
     )
     add_issues("4-2м", issues)
     for day, program, book, column, amount, operation in receipts:
@@ -184,15 +227,12 @@ def preview_all(accounts, rows):
         add(day, "4-2м", program, book, kekv=kekv, amount=amount,
             operation=operation, description="Натуральний видаток за довідкою")
 
-    reviewed = set()
-    for row in funds["3"]:
-        day, account, operation = date(row[0]), row[1], row[2]
-        key = (day, account, operation)
-        if money(row[5]) > 0 and key not in reviewed:
-            reviewed.add(key)
-            add(day, "4-2м", accounts[account][0][0], operation=operation, description=row[7],
-                status=REVIEW, reason="Дебет 4-2м: перевірити зв’язок із довідкою або видатком",
-                account=account)
+    for (day, account, operation), amount, purpose, linked, reason in natural_debit_statuses(
+        accounts, funds["3"], natural_sources
+    ):
+        add(day, "4-2м", accounts[account][0][0], amount=amount, operation=operation,
+            description=purpose, status="Враховано за натуральною довідкою" if linked else REVIEW,
+            reason=reason, account=account)
     return sorted(output, key=lambda item: (item[0], item[1], item[2], item[9], item[7]))
 
 
