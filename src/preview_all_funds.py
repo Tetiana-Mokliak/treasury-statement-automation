@@ -137,13 +137,19 @@ def preview_all(accounts, rows):
             amount=amount, operation=operation, description=purpose, account=account)
         included.add((day, account, operation))
     special_expense_rows = (row[:9] + [row[10], row[12]] for row in funds["2"])
-    for day, account, operation, program, kekv, amount, book, _, status, description in preview_expenses(
+    for day, account, operation, program, kekv, amount, book, purpose, status, description in preview_expenses(
         accounts, special_expense_rows, target_fund="2", book_title="Касові видатки СФ"
     ):
         key = (day, account, operation)
-        if status == "Касовий видаток" and key not in included:
+        if key in included:
+            continue
+        if status == "Касовий видаток":
             add(day, "4-1м", program, book, kekv=kekv, amount=amount,
                 operation=operation, description=description, account=account)
+            included.add(key)
+        elif re.search(r"\bсплата\s+ПДВ\b", purpose, re.IGNORECASE):
+            add(day, "4-1м", program, book, kekv=kekv, amount=amount or None,
+                operation=operation, description=purpose, status=REVIEW, reason=status, account=account)
             included.add(key)
     for row in funds["2"]:
         day, account, operation = date(row[0]), row[1], row[2]

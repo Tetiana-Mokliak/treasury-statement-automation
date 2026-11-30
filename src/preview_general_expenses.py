@@ -49,11 +49,17 @@ def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касов�
             reason = str(error)
         else:
             book = f"{book_title} ({day:%m}).xlsx"
-            if kekv == "2111" and re.search(
+            payroll = kekv == "2111" and re.search(
                 r"\b(?:зароб[іi]тн\w*\s+плат\w*|зарплат\w*|проф[\s-]*внеск\w*)\b",
                 purpose,
                 re.IGNORECASE,
-            ):
+            )
+            vat = target_fund == "2" and kekv == "2800" and re.match(
+                r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*2800\s*[;,]\s*сплата\s+ПДВ\b",
+                purpose,
+                re.IGNORECASE,
+            )
+            if payroll or vat:
                 payment = re.sub(
                     r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*[0-9]{4}\s*[;,]\s*",
                     "", purpose,
