@@ -101,7 +101,22 @@ def natural_debit_statuses(accounts, rows, natural_sources):
         yield key, amount, purpose, linked, reason
 
 
-def preview_all(accounts, rows):
+def read_refund_confirmations(path):
+    confirmations = {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream, delimiter=";"):
+            key = (date(row["Дата за"].strip()), row["Власний IBAN"].strip(),
+                   row["Тип операції"].strip())
+            payment_date = date(row["Дата початкової оплати"].strip())
+            payment_reference = row["Документ початкової оплати"].strip()
+            if not payment_reference or key in confirmations:
+                raise ValueError("Потрібен один підтвердний документ для кожного повернення.")
+            confirmations[key] = (payment_date, payment_reference)
+    return confirmations
+
+
+def preview_all(accounts, rows, *, confirmed_refunds=None):
+    confirmed_refunds = confirmed_refunds or {}
     funds = defaultdict(list)
     raw = {}
     separate = defaultdict(set)
@@ -208,10 +223,30 @@ def preview_all(accounts, rows):
     for row in funds["2"]:
         day, account, operation = date(row[0]), row[1], row[2]
         key = (day, account, operation)
-        if key not in included:
-            included.add(key)
-            add(day, "4-1м", accounts[account][0][0], operation=operation,
-                description=row[7], status=REVIEW,
+        if key in included:
+            continue
+        included.add(key)
+        program = accounts[account][0][0]
+        purpose = row[7]
+        debit, credit = money(row[5]), money(row[6])
+        if (operation.endswith("D") and debit > 0 and not credit
+                and re.search(r"\bповернення\b.*\bбатьківськ\w*\s+плат\w*", purpose, re.IGNORECASE)):
+            confirmation = confirmed_refunds.get(key)
+            if confirmation is None:
+                reason = "Потрібно підтвердити початкову оплату й дату"
+            elif confirmation[0].year != day.year or confirmation[0] > day:
+                reason = "Дата початкової оплати поза поточним бюджетним роком або після повернення"
+            elif not re.fullmatch(r"[0-9]{7}", program):
+                reason = "КПКВ з довідника потребує перевірки"
+            else:
+                add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "C",
+                    amount=-debit, operation=operation, description="Повернення батьківської плати",
+                    account=account)
+                continue
+            add(day, "4-1м", program, amount=-debit, operation=operation,
+                description="Повернення батьківської плати", status=REVIEW, reason=reason, account=account)
+        else:
+            add(day, "4-1м", program, operation=operation, description=purpose, status=REVIEW,
                 reason="Операція поза погодженим підсумком плати за навчання", account=account)
 
     natural_sources = set()
@@ -240,10 +275,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Папка з виписками PDF")
     parser.add_argument("accounts", type=Path, help="Довідник рахунків XLSX")
+    parser.add_argument("--confirmed-refunds", type=Path,
+                        help="Локальний CSV із підтвердженими початковими оплатами")
     args = parser.parse_args()
     try:
-        rows = preview_all(load_accounts(args.accounts), read_folder(args.folder))
-    except (OSError, ValueError, KeyError) as error:
+        confirmations = read_refund_confirmations(args.confirmed_refunds) if args.confirmed_refunds else {}
+        rows = preview_all(load_accounts(args.accounts), read_folder(args.folder),
+                           confirmed_refunds=confirmations)
+    except (OSError, ValueError, KeyError, csv.Error) as error:
         parser.exit(1, f"Перегляд зупинено: {error}\n")
     table = csv.writer(sys.stdout, delimiter=";")
     table.writerow(["Дата за", "Форма", "КПКВ", "Книга", "Колонка", "КЕКВ", "Сума",
