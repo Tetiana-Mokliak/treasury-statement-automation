@@ -4,6 +4,7 @@ import argparse
 import csv
 import re
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -49,6 +50,23 @@ def read_certificate(path):
     return day, program, operation, total, expenses, income_book, expense_book
 
 
+def find_existing_rows(sheet, day, description, first, last):
+    for row, (recorded_date, recorded_description) in enumerate(
+        sheet.iter_rows(min_row=first, max_row=last, max_col=2, values_only=True), first
+    ):
+        if recorded_description != description:
+            continue
+        if isinstance(recorded_date, datetime):
+            recorded_date = recorded_date.date()
+        elif isinstance(recorded_date, str):
+            try:
+                recorded_date = date(recorded_date.strip())
+            except ValueError:
+                pass
+        if recorded_date == day:
+            yield row
+
+
 def add_row(sheet, day, description, amount, column, *, expense):
     first, last, formula_column = (4, 41, 4) if expense else (3, 43, 10)
     for row in range(first, last + 1):
@@ -91,6 +109,18 @@ def write_copies(preview, income_source, expense_source, destination):
             raise ValueError(f"{program}: структура книг відрізняється від шаблонів 4-2м.")
 
         description = f"Натуральна довідка · {operation}"
+        existing = [
+            f"{name} | КПКВ {program} | рядок {row}"
+            for name, sheet, first, last in (
+                (income_book, income_sheet, 3, 43),
+                (expense_book, expense_sheet, 4, 41),
+            )
+            for row in find_existing_rows(sheet, day, description, first, last)
+        ]
+        if existing:
+            locations = "\n".join(existing)
+            raise ValueError(f"Натуральну довідку вже знайдено:\n{locations}")
+
         add_row(income_sheet, day, description, total, 4, expense=False)
         for code, amount in expenses.items():
             columns = [cell.column for cell in expense_sheet[2][3:] if str(cell.value).strip() == code]
