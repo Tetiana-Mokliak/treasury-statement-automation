@@ -1,0 +1,160 @@
+"""Спільний перегляд операцій 2м, 4-1м і 4-2м із папки PDF."""
+
+import argparse
+import csv
+import sys
+from collections import defaultdict
+from pathlib import Path
+from subprocess import CalledProcessError
+
+from preview_general_expenses import preview_expenses
+from preview_general_funding import preview_funding
+from preview_general_restorations import preview_restorations
+from preview_special_receipts import preview_receipts
+from read_sdo_pdf import read_pdf
+from sdo_mvp import date, load_accounts, money
+from tuition_preview import tuition_preview
+
+FORMS = {"0": "2м", "2": "4-1м", "3": "4-2м"}
+READY = "До рознесення"
+REVIEW = "Ручна перевірка"
+
+
+def read_folder(folder):
+    paths = sorted(path for path in folder.iterdir()
+                   if path.is_file() and path.suffix.lower() == ".pdf")
+    if not paths:
+        raise ValueError("У папці немає PDF.")
+    for path in paths:
+        try:
+            rows = list(read_pdf(path, include_counterparty=True, include_funding_fields=True,
+                                 include_payer_name=True, include_recipient_name=True))
+        except (OSError, ValueError, CalledProcessError) as error:
+            raise ValueError(f"{path.name}: {error}") from error
+        if not rows:
+            raise ValueError(f"{path.name}: у PDF не знайдено операцій.")
+        yield from rows
+
+
+def preview_all(accounts, rows):
+    funds = defaultdict(list)
+    raw = {}
+    output = []
+
+    def add(day, form, program="", book="", column="", kekv="", amount=None,
+            operation="", description="", status=READY, reason="", account=""):
+        output.append((day, form, program, book, column, kekv, amount,
+                       operation, description, status, reason, account))
+
+    for row in rows:
+        day, account, operation = date(row[0]), row[1], row[2]
+        key = (day, account, operation)
+        debit, credit = money(row[5]), money(row[6])
+        matches = accounts.get(account, [])
+        if len(matches) != 1:
+            if key not in raw:
+                add(day, "", operation=operation, status=REVIEW,
+                    reason="Власний IBAN потребує перевірки", account=account)
+            raw[key] = row
+            continue
+        program, fund, kkd = matches[0]
+        if kkd or not (debit or credit):
+            continue
+        if fund not in FORMS:
+            if key not in raw:
+                add(day, "", program, operation=operation, status=REVIEW,
+                    reason="Фонд поза межами перегляду", account=account)
+            raw[key] = row
+            continue
+        funds[fund].append(row)
+
+    def add_issues(form, issues):
+        for day, account, operation, reason in issues:
+            add(day, form, accounts[account][0][0], operation=operation,
+                status=REVIEW, reason=reason, account=account)
+
+    related = set()
+    general = funds["0"]
+    restorations, restoration_issues = preview_restorations(
+        accounts, (row[:12] for row in general), include_description=True, related=related
+    )
+    for day, account, reference, _ in restoration_issues:
+        related.update(((day, account, reference + "D"), (day, account, reference + "C")))
+    add_issues("2м", restoration_issues)
+    for day, program, kekv, amount, book, operation, _, description in restorations:
+        add(day, "2м", program, book, kekv=kekv, amount=amount,
+            operation=operation, description=description)
+
+    ordinary = [row for row in general if (date(row[0]), row[1], row[2]) not in related]
+    funding, issues = preview_funding(accounts, (row[:9] + [row[10]] for row in ordinary))
+    add_issues("2м", issues)
+    for day, program, kekv, amount, book, operation in funding:
+        add(day, "2м", program, book, kekv=kekv, amount=amount,
+            operation=operation, description="Фінансування")
+    expense_rows = (row[:9] + [row[10], row[12]] for row in ordinary)
+    for day, account, operation, program, kekv, amount, book, purpose, status, description in preview_expenses(accounts, expense_rows):
+        if status == "Касовий видаток":
+            add(day, "2м", program, book, kekv=kekv, amount=amount,
+                operation=operation, description=description, account=account)
+        else:
+            add(day, "2м", program, book, kekv=kekv, amount=amount or None,
+                operation=operation, description=purpose, status=REVIEW, reason=status, account=account)
+
+    included = set()
+    totals, issues = tuition_preview(accounts, (row[:10] for row in funds["2"]), included=included)
+    add_issues("4-1м", issues)
+    for day, program, amount in totals:
+        add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "C",
+            amount=amount, description="Плата за навчання за день")
+    included.update((day, account, operation) for day, account, operation, _ in issues)
+    for row in funds["2"]:
+        day, account, operation = date(row[0]), row[1], row[2]
+        key = (day, account, operation)
+        if key not in included:
+            included.add(key)
+            add(day, "4-1м", accounts[account][0][0], operation=operation,
+                description=row[7], status=REVIEW,
+                reason="Операція поза погодженим підсумком плати за навчання", account=account)
+
+    receipts, issues, expenses = preview_receipts(
+        accounts, (row[:10] for row in funds["3"]), include_expenses=True
+    )
+    add_issues("4-2м", issues)
+    for day, program, book, column, amount, operation in receipts:
+        add(day, "4-2м", program, book, column, amount=amount, operation=operation,
+            description="Натуральне надходження" if column == "D" else "Грошове надходження")
+    for day, program, book, kekv, amount, operation in expenses:
+        add(day, "4-2м", program, book, kekv=kekv, amount=amount,
+            operation=operation, description="Натуральний видаток за довідкою")
+
+    reviewed = set()
+    for row in funds["3"]:
+        day, account, operation = date(row[0]), row[1], row[2]
+        key = (day, account, operation)
+        if money(row[5]) > 0 and key not in reviewed:
+            reviewed.add(key)
+            add(day, "4-2м", accounts[account][0][0], operation=operation, description=row[7],
+                status=REVIEW, reason="Дебет 4-2м: перевірити зв’язок із довідкою або видатком",
+                account=account)
+    return sorted(output, key=lambda item: (item[0], item[1], item[2], item[9], item[7]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, help="Папка з виписками PDF")
+    parser.add_argument("accounts", type=Path, help="Довідник рахунків XLSX")
+    args = parser.parse_args()
+    try:
+        rows = preview_all(load_accounts(args.accounts), read_folder(args.folder))
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(1, f"Перегляд зупинено: {error}\n")
+    table = csv.writer(sys.stdout, delimiter=";")
+    table.writerow(["Дата за", "Форма", "КПКВ", "Книга", "Колонка", "КЕКВ", "Сума",
+                    "Тип операції", "Зміст", "Статус", "Причина", "Власний IBAN"])
+    for day, form, program, book, column, kekv, amount, *details in rows:
+        shown = "" if amount is None else f"{amount:.2f}".replace(".", ",")
+        table.writerow([day.strftime("%d.%m.%Y"), form, program, book, column, kekv, shown, *details])
+
+
+if __name__ == "__main__":
+    main()

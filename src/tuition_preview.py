@@ -10,7 +10,7 @@ from read_sdo_pdf import read_pdf
 from sdo_mvp import ZERO, date, load_accounts, money
 
 
-def tuition_preview(accounts, rows):
+def tuition_preview(accounts, rows, *, included=None):
     operations = defaultdict(set)
     for day, account, operation, _, _, debit, credit, purpose, _, payer in rows:
         key = (account, date(day), operation)
@@ -19,6 +19,7 @@ def tuition_preview(accounts, rows):
     totals = defaultdict(lambda: ZERO)
     issues = []
     blocked_days = set()
+    sources = defaultdict(set) if included is not None else None
     for (account, day, operation), versions in operations.items():
         matches = accounts.get(account, [])
         if len(matches) != 1:
@@ -44,9 +45,14 @@ def tuition_preview(accounts, rows):
             continue
         if payer_matches[0][2] == "25010100":
             totals[group] += credit
+            if sources is not None:
+                sources[group].add((day, account, operation))
 
     results = [(day, program, amount) for (day, program), amount in sorted(totals.items())
                if (day, program) not in blocked_days]
+    if included is not None:
+        for day, program, _ in results:
+            included.update(sources[day, program])
     return results, issues
 
 

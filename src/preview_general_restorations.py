@@ -15,7 +15,7 @@ RESTORATION = re.compile(r"\bвідновлення\s+касових\s+вида�
 LATIN_I = str.maketrans({"i": "і", "ï": "ї"})
 
 
-def preview_restorations(accounts, rows, *, include_description=False):
+def preview_restorations(accounts, rows, *, include_description=False, related=None):
     returns = defaultdict(dict)
     grouped = defaultdict(set)
     for day, account, operation, document, _, debit, credit, purpose, _, counterparty, fields, *extra in rows:
@@ -76,7 +76,8 @@ def preview_restorations(accounts, rows, *, include_description=False):
             if len(candidates) != 1 or len(next(iter(candidates.values()))) != 1:
                 issues.append((*key, "Немає однозначного повернення для опису"))
                 continue
-            return_purpose, payer = next(iter(next(iter(candidates.values()))))
+            return_op, return_versions = next(iter(candidates.items()))
+            return_purpose, payer = next(iter(return_versions))
             contracts = set(re.findall(
                 r"\bдог(?:овір|овором|овору)?\.?\s*№\s*([0-9A-Za-zА-Яа-яІіЇїЄє/_-]+)",
                 return_purpose, re.IGNORECASE
@@ -85,6 +86,10 @@ def preview_restorations(accounts, rows, *, include_description=False):
                 issues.append((*key, "Номер договору або контрагент потребує перевірки"))
                 continue
             posting += (f"Відновлення касових видатків за договором № {contracts.pop()} ({payer})",)
+        if related is not None:
+            related.update(((day, account, debit_op), (day, account, credit_op)))
+            if include_description:
+                related.add((day, account, return_op))
         postings.append(posting)
 
     return postings, issues
