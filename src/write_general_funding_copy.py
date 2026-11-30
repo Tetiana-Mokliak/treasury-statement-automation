@@ -36,9 +36,9 @@ def read_preview(path):
     return postings
 
 
-def add_general_row(sheet, day, kekv, amount, description):
+def add_general_row(sheet, day, kekv, amount, description, *, total_label="Разом"):
     if (sheet["A1"].value != "Дата" or sheet["B1"].value != "Зміст"
-            or sheet["A42"].value != "Разом"):
+            or sheet["A42"].value != total_label):
         raise ValueError("Структура аркуша відрізняється від шаблону 2м.")
 
     columns = [cell.column for cell in sheet[2][2:] if str(cell.value).strip() == kekv]
