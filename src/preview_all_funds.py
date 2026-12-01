@@ -12,6 +12,7 @@ from preview_general_expenses import preview_expenses
 from preview_general_funding import preview_funding
 from preview_general_restorations import preview_restorations
 from preview_special_receipts import preview_receipts
+from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import read_pdf
 from sdo_mvp import date, load_accounts, money
 from tuition_preview import tuition_preview
@@ -167,7 +168,16 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
                 status=REVIEW, reason=reason, account=account)
 
     related = set()
-    general = funds["0"]
+    general_versions = defaultdict(list)
+    for row in funds["0"]:
+        general_versions[date(row[0]), row[1], row[2]].append(row)
+    general = [
+        row for (day, _, operation), versions in general_versions.items()
+        if not all(is_prior_year_return(
+            day, operation, money(row[5]), money(row[6]), row[7], row[10][1], row[12]
+        ) for row in versions)
+        for row in versions
+    ]
     restorations, restoration_issues = preview_restorations(
         accounts, (row[:12] for row in general), include_description=True, related=related
     )

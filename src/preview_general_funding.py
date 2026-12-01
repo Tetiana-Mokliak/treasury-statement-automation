@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
+from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import read_pdf
 from sdo_mvp import ZERO, date, load_accounts, money, resolve_kekv
 
@@ -36,6 +37,8 @@ def preview_funding(accounts, rows):
             if len(versions) != 1:
                 raise ValueError("Суперечливий повтор")
             debit, credit, purpose, payer, codes = next(iter(versions))
+            if is_prior_year_return(day, operation, debit, credit, purpose, codes):
+                continue
             if debit or not operation.endswith("C"):
                 raise ValueError("Суми та тип операції потребують перевірки")
             if " ".join(payer.casefold().split()) != "фінансове управління імр":

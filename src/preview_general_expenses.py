@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
+from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import read_pdf
 from sdo_mvp import ZERO, date, load_accounts, money, resolve_kekv
 
@@ -35,6 +36,10 @@ def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касов�
             continue
 
         debit, credit, purpose, codes, recipient = next(iter(versions))
+        if target_fund == "0" and is_prior_year_return(
+            day, operation, debit, credit, purpose, codes, recipient
+        ):
+            continue
         kekv = book = description = ""
         try:
             if credit or not operation.endswith("D") or debit <= ZERO:
