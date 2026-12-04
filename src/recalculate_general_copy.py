@@ -1,4 +1,4 @@
-"""Зібрати й перерахувати копію форми 2м або 4-2м у настільному Excel для Windows."""
+"""Зібрати й перерахувати копію форми 2м, 4-1м або 4-2м у настільному Excel для Windows."""
 
 import argparse
 import csv
@@ -19,6 +19,17 @@ SPECIAL_FORM = "Звіт 4-2"
 SPECIAL_ANNUAL = Path("4-2 за 2027.xlsx")
 SPECIAL_ESTIMATE = Path("Кошторис ІД", "Кошторис ІД.xlsx")
 SPECIAL_BRANCHES = ("Надходження ІД", "Касові видатки ІД")
+REPORTS = {
+    "2м": (FORM, ANNUAL, ESTIMATE, BRANCHES, "I8"),
+    "4-1м": (
+        "Звіт 4-1",
+        Path("4-1 за 2027.xlsx"),
+        Path("Кошторис СФ", "Кошторис СФ.xlsx"),
+        ("Надходження СФ", "Касові видатки СФ"),
+        "O24",
+    ),
+    "4-2м": (SPECIAL_FORM, SPECIAL_ANNUAL, SPECIAL_ESTIMATE, SPECIAL_BRANCHES, "O23"),
+}
 EXCEL_LINK = 1
 RELATIONSHIP_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
@@ -143,12 +154,7 @@ def read_balances(book, balance_cell="I8"):
 def recalculate(source, updated, destination, *, report="2м"):
     from win32com.client import DispatchEx
 
-    if report == "4-2м":
-        form, annual, estimate, branches = SPECIAL_FORM, SPECIAL_ANNUAL, SPECIAL_ESTIMATE, SPECIAL_BRANCHES
-        balance_cell = "O23"
-    else:
-        form, annual, estimate, branches = FORM, ANNUAL, ESTIMATE, BRANCHES
-        balance_cell = "I8"
+    form, annual, estimate, branches, balance_cell = REPORTS[report]
     order = list(calculation_order(annual, estimate, branches))
     source, updated, destination = (path.resolve() for path in (source, updated, destination))
     if any(destination.is_relative_to(root) for root in (source, updated)):
@@ -187,7 +193,7 @@ def main():
     parser.add_argument("source", type=Path, help="Корінь повної копії «Звіт 2027»")
     parser.add_argument("updated", type=Path, help="Папка результатів спільного запису")
     parser.add_argument("destination", type=Path, help="Нова папка для перерахованих книг і CSV")
-    parser.add_argument("--form", choices=("2м", "4-2м"), default="2м", help="Форма для перерахунку")
+    parser.add_argument("--form", choices=REPORTS, default="2м", help="Форма для перерахунку")
     args = parser.parse_args()
     try:
         recalculate(args.source, args.updated, args.destination, report=args.form)
