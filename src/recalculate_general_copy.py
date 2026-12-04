@@ -1,4 +1,4 @@
-"""Зібрати й перерахувати копію форми 2м у настільному Excel для Windows."""
+"""Зібрати й перерахувати копію форми 2м або 4-2м у настільному Excel для Windows."""
 
 import argparse
 import csv
@@ -15,6 +15,10 @@ FORM = "Звіт 2м"
 ANNUAL = Path("Форма 2м за 2027 рік.xlsx")
 ESTIMATE = Path("Кошторис", "Кошторис за рік.xlsx")
 BRANCHES = ("Надходження", "Касові видатки")
+SPECIAL_FORM = "Звіт 4-2"
+SPECIAL_ANNUAL = Path("4-2 за 2027.xlsx")
+SPECIAL_ESTIMATE = Path("Кошторис ІД", "Кошторис ІД.xlsx")
+SPECIAL_BRANCHES = ("Надходження ІД", "Касові видатки ІД")
 EXCEL_LINK = 1
 RELATIONSHIP_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
@@ -23,21 +27,23 @@ def monthly_book(branch, month):
     return Path(branch, f"{branch} ({month:02d}).xlsx")
 
 
-def calculation_order():
-    yield ESTIMATE, ()
+def calculation_order(annual=ANNUAL, estimate=ESTIMATE, branches=BRANCHES):
+    yield estimate, ()
     for month in range(1, 13):
-        for branch in BRANCHES:
+        for branch in branches:
             previous = (monthly_book(branch, month - 1),) if month > 1 else ()
             yield monthly_book(branch, month), previous
-    yield ANNUAL, (ESTIMATE, *(monthly_book(branch, 12) for branch in BRANCHES))
+    yield annual, (estimate, *(monthly_book(branch, 12) for branch in branches))
 
 
-def repair_copy_links(path, previous_month):
+def repair_copy_links(path, dependencies):
     """Відновити однозначно визначений зв’язок усередині копії XLSX."""
+    expected = {item.name.casefold() for item in dependencies}
     with TemporaryDirectory(dir=path.parent) as temp:
         staged = Path(temp) / path.name
         with ZipFile(path) as archive:
             changes = {}
+            resolved = []
             for member in archive.namelist():
                 part = Path(member)
                 if part.parent.as_posix() != "xl/externalLinks" or part.suffix != ".xml":
@@ -51,22 +57,27 @@ def repair_copy_links(path, previous_month):
                     raise ValueError(f"{path.name}: відсутній файл зовнішнього зв’язку.")
                 root = ET.fromstring(archive.read(relationships))
                 records = root.findall("{*}Relationship")
-                if link_id and any(record.get("Id") == link_id for record in records):
+                matching = [record for record in records if record.get("Id") == link_id]
+                if link_id and len(matching) == 1:
+                    resolved.append(ntpath.basename(unquote(matching[0].get("Target", ""))).casefold())
                     continue
-                if not link_id or previous_month is None or len(records) != 1:
+                if not link_id or len(records) != 1 or matching:
                     raise ValueError(f"{path.name}: неможливо однозначно відновити зовнішній зв’язок.")
                 record = records[0]
                 target = ntpath.basename(unquote(record.get("Target", "")))
                 if (record.get("TargetMode") != "External"
                         or not record.get("Type", "").endswith("/externalLinkPath")
-                        or target.casefold() != previous_month.name.casefold()):
-                    raise ValueError(f"{path.name}: зв’язок не веде до книги {previous_month.name}.")
+                        or target.casefold() not in expected):
+                    raise ValueError(f"{path.name}: неочікувана ціль зовнішнього зв’язку: {target}.")
 
+                resolved.append(target.casefold())
                 record.set("Id", link_id)
                 changes[relationships] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
             if not changes:
                 return
+            if len(resolved) != len(expected) or set(resolved) != expected:
+                raise ValueError(f"{path.name}: залежності після відновлення неоднозначні.")
             with ZipFile(staged, "w") as output:
                 for entry in archive.infolist():
                     data = changes.get(entry.filename)
@@ -74,29 +85,28 @@ def repair_copy_links(path, previous_month):
         staged.replace(path)
 
 
-def prepare_copy(source, updated, destination, order):
+def prepare_copy(source, updated, destination, order, *, form=FORM, branches=BRANCHES):
     inputs = {}
     replacements = 0
     for relative, _ in order:
-        path = source / FORM / relative
-        replacement = updated / FORM / relative
-        if relative.parts[0] in BRANCHES and replacement.exists():
+        path = source / form / relative
+        replacement = updated / form / relative
+        if relative.parts[0] in branches and replacement.exists():
             path = replacement
             replacements += 1
         if not path.is_file():
             raise FileNotFoundError(f"Бракує книги: {path}")
         inputs[relative] = path
     if not replacements:
-        raise ValueError("У папці рознесення немає оновлених місячних книг 2м.")
+        raise ValueError(f"У папці рознесення немає оновлених місячних книг для «{form}».")
 
     destination.mkdir()
     (destination / "ПЕРЕРАХУНОК НЕ ЗАВЕРШЕНО.txt").touch()
     for relative, dependencies in order:
-        target = destination / FORM / relative
+        target = destination / form / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         copy2(inputs[relative], target)
-        previous_month = dependencies[0] if relative.parts[0] in BRANCHES and dependencies else None
-        repair_copy_links(target, previous_month)
+        repair_copy_links(target, dependencies)
 
 
 def rebind_links(book, directory, dependencies):
@@ -116,24 +126,30 @@ def rebind_links(book, directory, dependencies):
         book.UpdateLink(rebound, EXCEL_LINK)
 
 
-def read_balances(book):
+def read_balances(book, balance_cell="I8"):
     balances = []
     for sheet in book.Worksheets:
         if not re.fullmatch(r"[0-9]{7}", sheet.Name):
             continue
-        cell = sheet.Range("I8")
-        if not cell.HasFormula or not sheet.Evaluate("ISNUMBER(I8)"):
-            raise ValueError(f"КПКВ {sheet.Name}: I8 не містить числового результату формули.")
+        cell = sheet.Range(balance_cell)
+        if not cell.HasFormula or not sheet.Evaluate(f"ISNUMBER({balance_cell})"):
+            raise ValueError(f"КПКВ {sheet.Name}: {balance_cell} не містить числового результату формули.")
         balances.append((sheet.Name, f"{cell.Value2:.2f}"))
     if not balances:
-        raise ValueError("У формі 2м немає аркушів із кодами КПКВ.")
+        raise ValueError("У річній формі немає аркушів із кодами КПКВ.")
     return balances
 
 
-def recalculate(source, updated, destination):
+def recalculate(source, updated, destination, *, report="2м"):
     from win32com.client import DispatchEx
 
-    order = list(calculation_order())
+    if report == "4-2м":
+        form, annual, estimate, branches = SPECIAL_FORM, SPECIAL_ANNUAL, SPECIAL_ESTIMATE, SPECIAL_BRANCHES
+        balance_cell = "O23"
+    else:
+        form, annual, estimate, branches = FORM, ANNUAL, ESTIMATE, BRANCHES
+        balance_cell = "I8"
+    order = list(calculation_order(annual, estimate, branches))
     source, updated, destination = (path.resolve() for path in (source, updated, destination))
     if any(destination.is_relative_to(root) for root in (source, updated)):
         raise ValueError("Папка результату має бути поза папками вхідних книг.")
@@ -142,8 +158,8 @@ def recalculate(source, updated, destination):
     try:
         excel.DisplayAlerts = False
         excel.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
-        prepare_copy(source, updated, destination, order)
-        directory = destination / FORM
+        prepare_copy(source, updated, destination, order, form=form, branches=branches)
+        directory = destination / form
         for relative, dependencies in order:
             book = excel.Workbooks.Open(str(directory / relative), UpdateLinks=0)
             try:
@@ -151,17 +167,17 @@ def recalculate(source, updated, destination):
                     raise ValueError(f"{relative}: Excel відкрив копію лише для читання.")
                 rebind_links(book, directory, dependencies)
                 excel.CalculateFullRebuild()
-                if relative == ANNUAL:
-                    balances = read_balances(book)
+                if relative == annual:
+                    balances = read_balances(book, balance_cell)
                 book.Save()
             finally:
                 book.Close(SaveChanges=False)
     finally:
         excel.Quit()
 
-    with (destination / "Залишки 2м.csv").open("w", newline="", encoding="utf-8-sig") as stream:
+    with (destination / f"Залишки {report}.csv").open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.writer(stream, delimiter=";")
-        writer.writerow(("КПКВ", "Залишок у I8"))
+        writer.writerow(("КПКВ", f"Залишок у {balance_cell}"))
         writer.writerows(balances)
     (destination / "ПЕРЕРАХУНОК НЕ ЗАВЕРШЕНО.txt").unlink()
 
@@ -171,12 +187,14 @@ def main():
     parser.add_argument("source", type=Path, help="Корінь повної копії «Звіт 2027»")
     parser.add_argument("updated", type=Path, help="Папка результатів спільного запису")
     parser.add_argument("destination", type=Path, help="Нова папка для перерахованих книг і CSV")
+    parser.add_argument("--form", choices=("2м", "4-2м"), default="2м", help="Форма для перерахунку")
     args = parser.parse_args()
     try:
-        recalculate(args.source, args.updated, args.destination)
+        recalculate(args.source, args.updated, args.destination, report=args.form)
     except Exception as error:
         parser.exit(1, f"Перерахунок зупинено: {error}\n")
-    print(f"{args.destination / 'Залишки 2м.csv'}")
+    output = args.destination / f"Залишки {args.form}.csv"
+    print(output)
 
 
 if __name__ == "__main__":
