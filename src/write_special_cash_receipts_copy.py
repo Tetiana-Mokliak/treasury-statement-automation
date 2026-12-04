@@ -8,6 +8,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
+from openpyxl.comments import Comment
 
 from sdo_mvp import ZERO, date, money
 
@@ -32,7 +33,7 @@ def read_cash_receipts(path, book_name):
     return postings
 
 
-def add_cash_receipt(sheet, day, amount, operation):
+def add_cash_receipt(sheet, day, amount, operation, *, description=None):
     if (sheet["A1"].value != "Дата"
             or sheet["C1"].value != "Благодійні внески, гранти та дарунки: гроші"
             or sheet["A44"].value != "Разом за місяць"):
@@ -45,7 +46,11 @@ def add_cash_receipt(sheet, day, amount, operation):
                 or any(cell.value is not None for cell in cells[10:])):
             continue
         sheet.cell(row, 1, day).number_format = "dd.mm.yyyy"
-        sheet.cell(row, 2, f"Грошовий благодійний внесок · {operation}")
+        marker = f"Грошовий благодійний внесок · {operation}"
+        cell = sheet.cell(row, 2, description or marker)
+        cell.data_type = "s"
+        if description:
+            cell.comment = Comment(marker, "СДО")
         sheet.cell(row, 3, amount).number_format = "#,##0.00"
         return
     raise ValueError("Немає вільного рядка для запису.")

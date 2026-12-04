@@ -16,7 +16,7 @@ from openpyxl.comments import Comment
 from sdo_mvp import ZERO, date, money
 from write_general_funding_copy import add_general_row
 from write_special_cash_receipts_copy import add_cash_receipt
-from write_special_natural_copy import add_certificate, find_existing_rows
+from write_special_natural_copy import add_certificate
 
 BOOKS = {
     "2м": ("Звіт 2м", {"Надходження", "Касові видатки"}),
@@ -107,9 +107,9 @@ def write_single(sheet, day, title, column, kekv, amount, operation, description
         if column != "C" or kekv or amount <= ZERO or not operation.endswith("C"):
             raise ValueError("Рядок не відповідає маршруту грошового надходження 4-2м.")
         legacy = f"Грошовий благодійний внесок · {operation}"
-        if list(find_existing_rows(sheet, day, legacy, 3, 43)):
-            raise ValueError("Грошове надходження вже є на аркуші.")
-        add_cash_receipt(sheet, day, amount, operation)
+        reject_repeat(sheet, day, legacy, legacy, 3, 43)
+        reward = description.startswith("Винагорода за зарплатним проєктом за період ")
+        add_cash_receipt(sheet, day, amount, operation, description=description if reward else None)
         return
     else:
         if column or not re.fullmatch(r"[0-9]{4}", kekv) or kekv == "0000":

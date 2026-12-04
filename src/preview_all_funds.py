@@ -116,11 +116,49 @@ def read_refund_confirmations(path):
     return confirmations
 
 
+REWARD = re.compile(
+    r"винагорода\s+(?:по|за)\s+зарплатн\w*\s+про[єе]кт\w*", re.IGNORECASE
+)
+REWARD_PERIOD = re.compile(r"за період з (\d{2}\.\d{2}\.\d{4}) по (\d{2}\.\d{2}\.\d{4})",
+                           re.IGNORECASE)
+
+
+def reward_description(row, transit_rows, accounts):
+    day, account, operation, document = row[:4]
+    transit = row[9]
+    program = accounts[account][0][0]
+    if accounts.get(transit) != [(program, "3", "25020100")] or not document:
+        return ""
+    span = REWARD_PERIOD.search(row[7])
+    if span is None:
+        return ""
+    candidates = set()
+    transferred = set()
+    for other in transit_rows.get((day, transit), ()):
+        if other[3] != document or not REWARD.search(other[7]):
+            continue
+        other_span = REWARD_PERIOD.search(other[7])
+        if other_span is None or other_span.groups() != span.groups():
+            continue
+        if (other[2] == operation[:-1] + "D" and other[9] == account
+                and money(other[5]) == money(row[6]) and not money(other[6])):
+            transferred.add(other[2])
+        if (other[2].endswith("C") and money(other[6]) == money(row[6])
+                and not money(other[5]) and other[11] and other[9] not in accounts):
+            candidates.add((other[2], other[9], other[11]))
+    if not transferred or len(candidates) != 1:
+        return ""
+    _, _, bank = next(iter(candidates))
+    start, end = span.groups()
+    return f"Винагорода за зарплатним проєктом за період {start}–{end} ({bank})"
+
+
 def preview_all(accounts, rows, *, confirmed_refunds=None):
     confirmed_refunds = confirmed_refunds or {}
     funds = defaultdict(list)
     raw = {}
     separate = defaultdict(set)
+    transit_rows = defaultdict(list)
     output = []
 
     def add(day, form, program="", book="", column="", kekv="", amount=None,
@@ -140,6 +178,8 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
             raw[key] = row
             continue
         program, fund, kkd = matches[0]
+        if kkd and fund == "3":
+            transit_rows[row[0], account].append(row)
         if kkd or not (debit or credit):
             continue
         if fund == "9":
@@ -260,8 +300,33 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
                 reason="Операція поза погодженим підсумком плати за навчання", account=account)
 
     natural_sources = set()
+    reward_rows = defaultdict(dict)
+    for row in funds["3"]:
+        if row[2].endswith("C") and money(row[6]) > 0:
+            key = date(row[0]), row[1], row[2]
+            reward_rows[key][tuple(row[:8] + row[9:])] = row
+
+    rewards = set()
+    for key, versions in reward_rows.items():
+        if not any(REWARD.search(row[7]) for row in versions.values()):
+            continue
+        rewards.add(key)
+        day, account, operation = key
+        program = accounts[account][0][0]
+        row = next(iter(versions.values()))
+        description = ""
+        if len(versions) == 1 and not money(row[5]):
+            description = reward_description(row, transit_rows, accounts)
+        if description:
+            add(day, "4-2м", program, f"Надходження ІД ({day:%m}).xlsx", "C",
+                amount=money(row[6]), operation=operation, description=description, account=account)
+        else:
+            add(day, "4-2м", program, operation=operation, status=REVIEW, account=account,
+                reason="Потрібно підтвердити переказ винагороди та банк-платник")
+
     receipts, issues, expenses = preview_receipts(
-        accounts, (row[:10] for row in funds["3"]), include_expenses=True,
+        accounts, (row[:10] for row in funds["3"]
+                   if (date(row[0]), row[1], row[2]) not in rewards), include_expenses=True,
         natural_sources=natural_sources,
     )
     add_issues("4-2м", issues)
