@@ -39,15 +39,23 @@ def payer_name(details, *, role="платника"):
     return ""
 
 
-def read_pdf(path, *, include_counterparty=False, include_funding_fields=False,
-             include_payer_name=False, include_recipient_name=False):
+def pdf_text(path):
     result = subprocess.run(
         ["pdftotext", "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
         capture_output=True,
         check=True,
     )
+    return result.stdout.decode("utf-8")
+
+
+def read_pdf(path, **options):
+    yield from read_operations(pdf_text(path), **options)
+
+
+def read_operations(text, *, include_counterparty=False, include_funding_fields=False,
+                    include_payer_name=False, include_recipient_name=False):
     account = None
-    for page_no, page in enumerate(result.stdout.decode("utf-8").split("\f"), 1):
+    for page_no, page in enumerate(text.split("\f"), 1):
         if "ВИПИСКА З РАХУНКА" in page:
             header = HEADER.search(page)
             if header is None:
