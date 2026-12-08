@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
+from openpyxl.comments import Comment
 
 from sdo_mvp import ZERO, date, money
 
@@ -52,10 +53,12 @@ def read_certificate(path):
 
 def find_existing_rows(sheet, day, description, first, last):
     for row, (recorded_date, recorded_description) in enumerate(
-        sheet.iter_rows(min_row=first, max_row=last, max_col=2, values_only=True), first
+        sheet.iter_rows(min_row=first, max_row=last, max_col=2), first
     ):
-        if recorded_description != description:
+        if (recorded_description.value != description
+                and (not recorded_description.comment or recorded_description.comment.text != description)):
             continue
+        recorded_date = recorded_date.value
         if isinstance(recorded_date, datetime):
             recorded_date = recorded_date.date()
         elif isinstance(recorded_date, str):
@@ -79,16 +82,16 @@ def add_row(sheet, day, description, amount, column, *, expense):
                or cells[index - 1].value is not None for index in inputs):
             continue
         sheet.cell(row, 1, day).number_format = "dd.mm.yyyy"
-        sheet.cell(row, 2, description)
+        sheet.cell(row, 2, description).data_type = "s"
         if expense:
             sheet.cell(row, 3, "Натуральна")
         sheet.cell(row, column, amount).number_format = "#,##0.00"
-        return
+        return row
     raise ValueError(f"{sheet.title}: немає вільного рядка для колонки {column}.")
 
 
 def add_certificate(income, expense, day, program, operation, total, expenses,
-                    income_book, expense_book):
+                    income_book, expense_book, *, income_description=None):
     income_sheet, expense_sheet = income[program], expense[program]
     if (income_sheet["A1"].value != "Дата"
             or income_sheet["D1"].value != "Благодійні внески, гранти та дарунки: натуральна форма"
@@ -111,7 +114,9 @@ def add_certificate(income, expense, day, program, operation, total, expenses,
         locations = "\n".join(existing)
         raise ValueError(f"Натуральну довідку вже знайдено:\n{locations}")
 
-    add_row(income_sheet, day, description, total, 4, expense=False)
+    income_row = add_row(income_sheet, day, income_description or description, total, 4, expense=False)
+    if income_description:
+        income_sheet.cell(income_row, 2).comment = Comment(description, "СДО")
     for code, amount in expenses.items():
         columns = [cell.column for cell in expense_sheet[2][3:] if str(cell.value).strip() == code]
         if len(columns) != 1:

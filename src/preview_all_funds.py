@@ -39,7 +39,7 @@ def read_folder(folder):
 
 
 UTILITY_REIMBURSEMENT = re.compile(
-    r"\bвідшкод[а-яіїєґ]*\b.*\b(?:вод[аиу]\b|водопостач\w*|водовідвед\w*|електроенерг\w*)"
+    r"\bвідшкод[а-яіїєґ]*\b.*\b(?:вод[аиу]\b|водопостач\w*|водовідвед\w*|електроенерг\w*|теплопостач\w*)"
 )
 
 
@@ -123,32 +123,48 @@ REWARD_PERIOD = re.compile(r"за період з (\d{2}\.\d{2}\.\d{4}) по (\d
                            re.IGNORECASE)
 
 
-def reward_description(row, transit_rows, accounts):
+def transit_purpose(purpose):
+    text = purpose.casefold().replace("i", "і").replace("ï", "ї")
+    text = re.sub(r"^власні надходження розпорядників\s+", "", " ".join(text.split()))
+    return re.sub(r"\s*([;,.])\s*", r"\1", text)
+
+
+def transit_payer(row, transit_rows, accounts):
     day, account, operation, document = row[:4]
     transit = row[9]
-    program = accounts[account][0][0]
-    if accounts.get(transit) != [(program, "3", "25020100")] or not document:
+    program, fund, _ = accounts[account][0]
+    route = accounts.get(transit, [])
+    if (len(route) != 1 or route[0][:2] != (program, fund)
+            or not route[0][2] or not document):
         return ""
+
+    purpose = transit_purpose(row[7])
+    if not purpose:
+        return ""
+    amount = money(row[6])
+    candidates, transfers = set(), set()
+    for other in transit_rows.get((date(day), transit), ()):
+        signature = (other[2], other[3], money(other[5]), money(other[6]),
+                     transit_purpose(other[7]), other[9], other[11])
+        if other[2] == operation[:-1] + "D":
+            transfers.add(signature)
+        elif (other[2].endswith("C") and other[3] == document
+              and not money(other[5]) and money(other[6]) == amount
+              and signature[4] == purpose and other[9] not in accounts):
+            candidates.add(signature)
+    if len(transfers) != 1 or len(candidates) != 1:
+        return ""
+    _, ref, debit, credit, details, recipient, _ = next(iter(transfers))
+    if (ref, debit, credit, details, recipient) != (document, amount, 0, purpose, account):
+        return ""
+    return next(iter(candidates))[-1]
+
+
+def reward_description(row, transit_rows, accounts):
     span = REWARD_PERIOD.search(row[7])
-    if span is None:
+    bank = transit_payer(row, transit_rows, accounts)
+    if span is None or not bank:
         return ""
-    candidates = set()
-    transferred = set()
-    for other in transit_rows.get((day, transit), ()):
-        if other[3] != document or not REWARD.search(other[7]):
-            continue
-        other_span = REWARD_PERIOD.search(other[7])
-        if other_span is None or other_span.groups() != span.groups():
-            continue
-        if (other[2] == operation[:-1] + "D" and other[9] == account
-                and money(other[5]) == money(row[6]) and not money(other[6])):
-            transferred.add(other[2])
-        if (other[2].endswith("C") and money(other[6]) == money(row[6])
-                and not money(other[5]) and other[11] and other[9] not in accounts):
-            candidates.add((other[2], other[9], other[11]))
-    if not transferred or len(candidates) != 1:
-        return ""
-    _, _, bank = next(iter(candidates))
     start, end = span.groups()
     return f"Винагорода за зарплатним проєктом за період {start}–{end} ({bank})"
 
@@ -178,8 +194,8 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
             raw[key] = row
             continue
         program, fund, kkd = matches[0]
-        if kkd and fund == "3":
-            transit_rows[row[0], account].append(row)
+        if kkd and fund in {"2", "3"}:
+            transit_rows[day, account].append(row)
         if kkd or not (debit or credit):
             continue
         if fund == "9":
@@ -250,11 +266,25 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
         add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "C",
             amount=amount, description="Плата за навчання за день")
     included.update((day, account, operation) for day, account, operation, _ in issues)
+    special_credits = defaultdict(dict)
+    for row in funds["2"] + funds["3"]:
+        if row[2].endswith("C"):
+            key = date(row[0]), row[1], row[2]
+            special_credits[key][tuple(row[:8]) + tuple(row[9:])] = row
+
     for day, account, operation, amount, purpose in utility_reimbursements(accounts, funds["2"]):
         program = accounts[account][0][0]
-        add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "E",
-            amount=amount, operation=operation, description=purpose, account=account)
-        included.add((day, account, operation))
+        key = day, account, operation
+        versions = special_credits[key]
+        payer = transit_payer(next(iter(versions.values())), transit_rows, accounts) if len(versions) == 1 else ""
+        if payer:
+            description = f"{purpose} ({payer})"
+            add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "E",
+                amount=amount, operation=operation, description=description, account=account)
+        else:
+            add(day, "4-1м", program, amount=amount, operation=operation, description=purpose,
+                status=REVIEW, reason="Потрібно підтвердити первинного платника в транзиті", account=account)
+        included.add(key)
     special_expense_rows = (row[:9] + [row[10], row[12]] for row in funds["2"])
     for day, account, operation, program, kekv, amount, book, purpose, status, description in preview_expenses(
         accounts, special_expense_rows, target_fund="2", book_title="Касові видатки СФ"
@@ -330,12 +360,34 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
         natural_sources=natural_sources,
     )
     add_issues("4-2м", issues)
+    receipt_candidates = defaultdict(list)
+    for (day, account, operation), versions in special_credits.items():
+        program, fund, _ = accounts[account][0]
+        if fund == "3":
+            receipt_candidates[day, program, operation].extend(versions.values())
+
+    confirmed = set()
     for day, program, book, column, amount, operation in receipts:
-        add(day, "4-2м", program, book, column, amount=amount, operation=operation,
-            description="Натуральне надходження" if column == "D" else "Грошове надходження")
+        key = day, program, operation
+        candidates = receipt_candidates[key]
+        payer = transit_payer(candidates[0], transit_rows, accounts) if len(candidates) == 1 else ""
+        label = "Натуральне надходження" if column == "D" else "Грошове надходження"
+        if payer:
+            confirmed.add(key)
+            add(day, "4-2м", program, book, column, amount=amount, operation=operation,
+                description=f"{label} ({payer})", account=candidates[0][1])
+        else:
+            add(day, "4-2м", program, amount=amount, operation=operation, description=label,
+                status=REVIEW, reason="Потрібно підтвердити первинного платника в транзиті")
+
     for day, program, book, kekv, amount, operation in expenses:
-        add(day, "4-2м", program, book, kekv=kekv, amount=amount,
-            operation=operation, description="Натуральний видаток за довідкою")
+        if (day, program, operation) in confirmed:
+            add(day, "4-2м", program, book, kekv=kekv, amount=amount,
+                operation=operation, description="Натуральний видаток за довідкою")
+    natural_sources = {
+        (day, account, operation) for day, account, operation in natural_sources
+        if (day, accounts[account][0][0], operation) in confirmed
+    }
 
     for (day, account, operation), amount, purpose, linked, reason in natural_debit_statuses(
         accounts, funds["3"], natural_sources

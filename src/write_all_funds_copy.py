@@ -108,8 +108,9 @@ def write_single(sheet, day, title, column, kekv, amount, operation, description
             raise ValueError("Рядок не відповідає маршруту грошового надходження 4-2м.")
         legacy = f"Грошовий благодійний внесок · {operation}"
         reject_repeat(sheet, day, legacy, legacy, 3, 43)
-        reward = description.startswith("Винагорода за зарплатним проєктом за період ")
-        add_cash_receipt(sheet, day, amount, operation, description=description if reward else None)
+        named_receipt = description.startswith(("Винагорода за зарплатним проєктом за період ",
+                                                "Грошове надходження ("))
+        add_cash_receipt(sheet, day, amount, operation, description=description if named_receipt else None)
         return
     else:
         if column or not re.fullmatch(r"[0-9]{4}", kekv) or kekv == "0000":
@@ -153,7 +154,7 @@ def write_approved(preview, source, destination):
         for day, program, path, column, kekv, amount, operation, description in rows:
             title = path.parent.name
             if (title == "Надходження ІД" and column == "D") or title == "Касові видатки ІД":
-                natural[day, program, operation].append((path, column, kekv, amount))
+                natural[day, program, operation].append((path, column, kekv, amount, description))
                 continue
             try:
                 write_single(open_book(path)[program], day, title, column, kekv,
@@ -162,9 +163,9 @@ def write_approved(preview, source, destination):
                 raise ValueError(f"{path.name} | КПКВ {program} | {day:%d.%m.%Y} | {error}") from error
 
         for (day, program, operation), group in natural.items():
-            income = [(path, amount) for path, col, code, amount in group
+            income = [(path, amount, description) for path, col, code, amount, description in group
                       if path.parent.name == "Надходження ІД" and col == "D" and not code]
-            expense = [(path, code, amount) for path, col, code, amount in group
+            expense = [(path, code, amount) for path, col, code, amount, _ in group
                        if path.parent.name == "Касові видатки ІД" and not col
                        and re.fullmatch(r"[0-9]{4}", code) and code != "0000"]
             allocations = {code: amount for _, code, amount in expense}
@@ -173,10 +174,12 @@ def write_approved(preview, source, destination):
                     or any(amount <= ZERO for amount in allocations.values())
                     or sum(allocations.values(), ZERO) != income[0][1]):
                 raise ValueError(f"{day:%d.%m.%Y} | КПКВ {program} | {operation}: погодьте всю натуральну довідку.")
-            income_path, total = income[0]
+            income_path, total, description = income[0]
+            named_receipt = description.startswith("Натуральне надходження (")
             expense_path = expense[0][0]
             add_certificate(open_book(income_path), open_book(expense_path), day, program,
-                            operation, total, allocations, income_path.name, expense_path.name)
+                            operation, total, allocations, income_path.name, expense_path.name,
+                            income_description=description if named_receipt else None)
 
         with TemporaryDirectory(dir=destination.parent) as temporary:
             staged = Path(temporary) / "result"
