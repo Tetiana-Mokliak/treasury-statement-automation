@@ -1,4 +1,4 @@
-"""Звірка залишків форми 2м і виписок СДО на одну дату."""
+"""Звірка залишків форм 2м і 4-1м з виписками СДО на одну дату."""
 
 import argparse
 import csv
@@ -10,6 +10,8 @@ from subprocess import CalledProcessError
 from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import DATE, HEADER, MONEY, pdf_text, read_operations
 from sdo_mvp import ZERO, date, load_accounts, money
+
+REPORTS = {"2м": ("0", "I8"), "4-1м": ("2", "O24")}
 
 CLOSING = re.compile(rf"(?m)^Вихідний залишок:[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]*$")
 PREVIOUS = re.compile(rf"(?m)^Дата попереднього руху:[ \t]+({DATE})\b")
@@ -23,7 +25,7 @@ def signed_balance(value, side):
     return -money(value) if side == "Дб" else money(value)
 
 
-def statement_records(folder):
+def statement_records(folder, *, include_operations=True):
     balances, operations = defaultdict(set), defaultdict(set)
     paths = sorted(path for path in folder.iterdir() if path.is_file() and path.suffix.lower() == ".pdf")
     if not paths:
@@ -46,6 +48,8 @@ def statement_records(folder):
             balances[date(day), account].add((
                 signed_balance(*closing.groups()), date(previous[1]) if previous else None, values
             ))
+        if not include_operations:
+            continue
         for row in read_operations(text, include_funding_fields=True, include_recipient_name=True):
             day, account, operation = date(row[0]), row[1], row[2]
             operations[day, account, operation].add(
@@ -83,31 +87,34 @@ def pending_returns(balances, operations, cutoff, accounts):
     return confirmed
 
 
-def read_form(path):
+def read_form(path, *, balance_cell="I8"):
+    balance_column = f"Залишок у {balance_cell}"
     result = {}
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, delimiter=";")
-        if not {"КПКВ", "Залишок у I8"}.issubset(reader.fieldnames or ()):
-            raise ValueError("Потрібен CSV «Залишки 2м» із колонками «КПКВ» та «Залишок у I8».")
+        if not {"КПКВ", balance_column}.issubset(reader.fieldnames or ()):
+            raise ValueError(f"Потрібен CSV із колонками «КПКВ» та «{balance_column}».")
         for row in reader:
             program = row["КПКВ"]
             if not program or not re.fullmatch(r"[0-9]{7}", program) or program in result:
                 raise ValueError(f"Некоректний або повторний КПКВ: {program}")
-            result[program] = money(row["Залишок у I8"] or "", optional=True)
+            result[program] = money(row[balance_column] or "", optional=True)
     return result
 
 
-def reconcile(form, accounts, balances, operations, cutoff):
+def reconcile(form, accounts, balances, operations, cutoff, *, target_fund="0"):
     by_program = defaultdict(set)
     ambiguous = set()
     for account, entries in accounts.items():
         for program, fund, revenue in entries:
-            if fund == "0" and not revenue and re.fullmatch(r"[0-9]{7}", program):
+            if fund == target_fund and not revenue and re.fullmatch(r"[0-9]{7}", program):
                 by_program[program].add(account)
                 if len(entries) != 1:
                     ambiguous.add(program)
-    own_accounts = set().union(*by_program.values())
-    pending = pending_returns(balances, operations, cutoff, own_accounts)
+    pending = {}
+    if target_fund == "0":
+        own_accounts = set().union(*by_program.values())
+        pending = pending_returns(balances, operations, cutoff, own_accounts)
     for program in sorted(form.keys() | by_program.keys()):
         form_balance = form.get(program)
         expected = by_program[program]
@@ -131,17 +138,19 @@ def reconcile(form, accounts, balances, operations, cutoff):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("form", type=Path, help="CSV «Залишки 2м», перерахований на дату звірки")
+    parser.add_argument("form", type=Path, help="CSV із залишками форми, перерахований на дату звірки")
     parser.add_argument("statements", type=Path, help="Папка з PDF-виписками")
     parser.add_argument("accounts", type=Path, help="Довідник рахунків XLSX")
-    parser.add_argument("cutoff", type=date, help="Дата, на яку підготовлено форму 2м, ДД.ММ.РРРР")
+    parser.add_argument("cutoff", type=date, help="Дата, на яку підготовлено форму, ДД.ММ.РРРР")
     parser.add_argument("output", type=Path, help="Новий CSV зі звіркою")
+    parser.add_argument("--form", dest="report", choices=REPORTS, default="2м", help="Форма для звірки")
     args = parser.parse_args()
     try:
-        form = read_form(args.form)
+        fund, balance_cell = REPORTS[args.report]
+        form = read_form(args.form, balance_cell=balance_cell)
         accounts = load_accounts(args.accounts)
-        balances, operations = statement_records(args.statements)
-        rows = list(reconcile(form, accounts, balances, operations, args.cutoff))
+        balances, operations = statement_records(args.statements, include_operations=(fund == "0"))
+        rows = list(reconcile(form, accounts, balances, operations, args.cutoff, target_fund=fund))
         with args.output.open("x", encoding="utf-8-sig", newline="") as stream:
             writer = csv.writer(stream, delimiter=";")
             writer.writerow(("Дата за", "КПКВ", "Залишок форми", "Залишок виписки",
