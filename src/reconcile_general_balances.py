@@ -1,4 +1,4 @@
-"""Звірка залишків форм 2м і 4-1м з виписками СДО на одну дату."""
+"""Звірка залишків форм 2м, 4-1м і 4-2м з виписками СДО на одну дату."""
 
 import argparse
 import csv
@@ -11,7 +11,11 @@ from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import DATE, HEADER, MONEY, pdf_text, read_operations
 from sdo_mvp import ZERO, date, load_accounts, money
 
-REPORTS = {"2м": ("0", "I8"), "4-1м": ("2", "O24")}
+REPORTS = {
+    "2м": ("0", "I8"),
+    "4-1м": ("2", "O24"),
+    "4-2м": ("3", "O23"),
+}
 
 CLOSING = re.compile(rf"(?m)^Вихідний залишок:[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]*$")
 PREVIOUS = re.compile(rf"(?m)^Дата попереднього руху:[ \t]+({DATE})\b")
