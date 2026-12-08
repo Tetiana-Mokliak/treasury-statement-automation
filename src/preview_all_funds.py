@@ -346,6 +346,15 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
     return sorted(output, key=lambda item: (item[0], item[1], item[2], item[9], item[7]))
 
 
+def write_preview(rows, stream):
+    table = csv.writer(stream, delimiter=";")
+    table.writerow(["Дата за", "Форма", "КПКВ", "Книга", "Колонка", "КЕКВ", "Сума",
+                    "Тип операції", "Зміст", "Статус", "Причина", "Власний IBAN"])
+    for day, form, program, book, column, kekv, amount, *details in rows:
+        shown = "" if amount is None else f"{amount:.2f}".replace(".", ",")
+        table.writerow([day.strftime("%d.%m.%Y"), form, program, book, column, kekv, shown, *details])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Папка з виписками PDF")
@@ -359,12 +368,7 @@ def main():
                            confirmed_refunds=confirmations)
     except (OSError, ValueError, KeyError, csv.Error) as error:
         parser.exit(1, f"Перегляд зупинено: {error}\n")
-    table = csv.writer(sys.stdout, delimiter=";")
-    table.writerow(["Дата за", "Форма", "КПКВ", "Книга", "Колонка", "КЕКВ", "Сума",
-                    "Тип операції", "Зміст", "Статус", "Причина", "Власний IBAN"])
-    for day, form, program, book, column, kekv, amount, *details in rows:
-        shown = "" if amount is None else f"{amount:.2f}".replace(".", ",")
-        table.writerow([day.strftime("%d.%m.%Y"), form, program, book, column, kekv, shown, *details])
+    write_preview(rows, sys.stdout)
 
 
 if __name__ == "__main__":
