@@ -1,18 +1,21 @@
-"""Створити й відкрити таблицю перегляду виписок у Windows."""
+"""Переглянути виписки або записати погоджені операції в копії книг."""
 
 import csv
 import io
 import os
 import shutil
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
+from zipfile import BadZipFile
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 from preview_all_funds import (
     preview_all, read_folder, read_refund_confirmations, write_preview,
 )
 from sdo_mvp import load_accounts
+from write_all_funds_copy import read_approved, write_approved
 
 
 def ask_path(prompt):
@@ -43,27 +46,91 @@ def create_preview(folder, accounts, output, *, confirmations=None):
     return book_path
 
 
-def main():
+def export_approved_table(workbook_path, csv_path):
+    workbook = load_workbook(workbook_path, read_only=True)
     try:
-        if shutil.which("pdftotext") is None:
-            raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
-        folder = ask_path("Папка з виписками PDF: ")
-        accounts = ask_path("Довідник рахунків XLSX: ")
-        if not folder or not accounts:
-            raise ValueError("Вкажіть папку з виписками й файл довідника.")
-        refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити: ")
-        confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
-        output = Path(mkdtemp(prefix="sdo-preview-"))
-        path = create_preview(Path(folder), Path(accounts), output, confirmations=confirmations)
-    except (OSError, ValueError, KeyError, csv.Error, EOFError) as error:
-        print(f"Перегляд зупинено: {error}")
-        return 1
+        rows = iter(workbook["Перегляд"].iter_rows())
+        header = [cell.value for cell in next(rows, ())]
+        if header.count("Погоджено") != 1:
+            raise ValueError("У таблиці потрібна одна колонка «Погоджено».")
+        approval_column = header.index("Погоджено")
+        with csv_path.open("x", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream, delimiter=";")
+            writer.writerow(header)
+            for number, row in enumerate(rows, 2):
+                approval = row[approval_column].value
+                if str(approval or "").strip().casefold() == "так" and any(
+                    cell.data_type == "f" for cell in row
+                ):
+                    raise ValueError(f"Рядок {number}: погоджений рядок містить формулу.")
+                writer.writerow(cell.value for cell in row)
+    finally:
+        workbook.close()
 
+
+def run_write():
+    table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»: ")
+    if not table:
+        raise ValueError("Вкажіть шлях до таблиці перегляду.")
+    with TemporaryDirectory(prefix="sdo-approved-") as temporary:
+        approved_csv = Path(temporary) / "approved.csv"
+        export_approved_table(Path(table), approved_csv)
+        count = sum(1 for _ in read_approved(approved_csv))
+        if not count:
+            print("Немає рядків із позначкою «так».")
+            return
+
+        source = ask_path("Папка з вихідними книгами «Звіт 2027»: ")
+        destination = ask_path("Шлях до нової папки для результатів: ")
+        if not source or not destination:
+            raise ValueError("Вкажіть обидва шляхи.")
+        source, destination = Path(source).resolve(), Path(destination).resolve()
+        if not source.is_dir() or not destination.parent.is_dir():
+            raise ValueError("Папка джерела й батьківська папка результату мають існувати.")
+        if destination.exists() or destination.is_relative_to(source):
+            raise ValueError("Вкажіть нову папку результату поза вихідною папкою.")
+        if input(f"Записати {count} погоджених рядків? Введіть «так»: ").strip().casefold() != "так":
+            print("Запис скасовано.")
+            return
+
+        written = write_approved(approved_csv, source, destination)
+        print(f"Записано рядків: {written}")
+        print(f"Копії книг: {destination}")
+
+
+def run_preview():
+    if shutil.which("pdftotext") is None:
+        raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
+    folder = ask_path("Папка з виписками PDF: ")
+    accounts = ask_path("Довідник рахунків XLSX: ")
+    if not folder or not accounts:
+        raise ValueError("Вкажіть папку з виписками й файл довідника.")
+    refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити: ")
+    confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
+    output = Path(mkdtemp(prefix="sdo-preview-"))
+    path = create_preview(Path(folder), Path(accounts), output, confirmations=confirmations)
     print(f"Таблиця перегляду: {path}")
     try:
         os.startfile(path)
     except OSError as error:
-        print(f"Відкрийте збережену таблицю вручну. {error}")
+        raise OSError(f"Відкрийте збережену таблицю вручну. {error}") from error
+
+
+def main():
+    try:
+        print("1. Переглянути виписки")
+        print("2. Записати погоджені")
+        mode = input("Оберіть 1 або 2: ").strip()
+        if mode == "1":
+            run_preview()
+        elif mode == "2":
+            run_write()
+            input("Натисніть Enter, щоб закрити вікно.")
+        else:
+            raise ValueError("Потрібно обрати 1 або 2.")
+    except (OSError, ValueError, KeyError, csv.Error, EOFError,
+            InvalidFileException, BadZipFile) as error:
+        print(f"Операцію зупинено: {error}")
         return 1
     return 0
 
