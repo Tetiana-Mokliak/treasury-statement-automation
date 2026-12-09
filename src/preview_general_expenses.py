@@ -13,6 +13,12 @@ from read_sdo_pdf import read_pdf
 from sdo_mvp import ZERO, date, load_accounts, money, resolve_kekv
 
 
+ELECTRICITY_DISTRIBUTION = re.compile(
+    r"\bрозпод[іi]л\w*\s+(?:електричн\w*\s+енерг[іi]\w*|електроенерг[іi]\w*)\b",
+    re.IGNORECASE,
+)
+
+
 def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касові видатки"):
     operations = defaultdict(set)
     for day, account, operation, _, _, debit, credit, purpose, _, fields, recipient in rows:
@@ -71,7 +77,11 @@ def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касов�
                 purpose.casefold().replace("i", "і").replace("ï", "ї"),
             )
             ordinary_general_expense = target_fund == "0" and not separately_reviewed
-            if payroll or vat or ordinary_general_expense:
+            electricity_distribution = (
+                target_fund == "2" and kekv == "2273"
+                and ELECTRICITY_DISTRIBUTION.search(purpose)
+            )
+            if payroll or vat or ordinary_general_expense or electricity_distribution:
                 payment = re.sub(
                     r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*[0-9]{4}\s*[;,]\s*",
                     "", purpose,

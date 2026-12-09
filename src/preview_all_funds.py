@@ -8,7 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
-from preview_general_expenses import preview_expenses
+from preview_general_expenses import ELECTRICITY_DISTRIBUTION, preview_expenses
 from preview_general_funding import preview_funding
 from preview_general_restorations import preview_restorations
 from preview_special_receipts import preview_receipts
@@ -296,7 +296,8 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
             add(day, "4-1м", program, book, kekv=kekv, amount=amount,
                 operation=operation, description=description, account=account)
             included.add(key)
-        elif re.search(r"\bсплата\s+ПДВ\b", purpose, re.IGNORECASE):
+        elif (ELECTRICITY_DISTRIBUTION.search(purpose)
+              or re.search(r"\bсплата\s+ПДВ\b", purpose, re.IGNORECASE)):
             add(day, "4-1м", program, book, kekv=kekv, amount=amount or None,
                 operation=operation, description=purpose, status=REVIEW, reason=status, account=account)
             included.add(key)
