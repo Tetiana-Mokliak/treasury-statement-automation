@@ -14,6 +14,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from preview_all_funds import (
     preview_all, read_folder, read_refund_confirmations, write_preview,
 )
+from recalculate_general_copy import REPORTS, recalculate
 from sdo_mvp import load_accounts
 from write_all_funds_copy import read_approved, write_approved
 
@@ -75,7 +76,8 @@ def run_write():
     with TemporaryDirectory(prefix="sdo-approved-") as temporary:
         approved_csv = Path(temporary) / "approved.csv"
         export_approved_table(Path(table), approved_csv)
-        count = sum(1 for _ in read_approved(approved_csv))
+        approved = list(read_approved(approved_csv))
+        count = len(approved)
         if not count:
             print("Немає рядків із позначкою «так».")
             return
@@ -96,6 +98,24 @@ def run_write():
         written = write_approved(approved_csv, source, destination)
         print(f"Записано рядків: {written}")
         print(f"Копії книг: {destination}")
+
+    updated_folders = {row[2].parts[0] for row in approved}
+    reports = [name for name, setup in REPORTS.items() if setup[0] in updated_folders]
+    print(f"Форми з новими записами: {', '.join(reports)}")
+    if input("Перерахувати ці форми в Excel? Введіть «так»: ").strip().casefold() != "так":
+        return
+
+    output = Path(mkdtemp(prefix="calc-", dir=destination.parent))
+    print(f"Папка перерахунку: {output}")
+    for report in reports:
+        report_output = output / report
+        try:
+            recalculate(source, destination, report_output, report=report)
+        except Exception as error:
+            raise RuntimeError(
+                f"Перерахунок форми {report} зупинено: {error}. Записані копії: {destination}"
+            ) from error
+        print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
 
 def run_preview():
@@ -129,7 +149,7 @@ def main():
         else:
             raise ValueError("Потрібно обрати 1 або 2.")
     except (OSError, ValueError, KeyError, csv.Error, EOFError,
-            InvalidFileException, BadZipFile) as error:
+            InvalidFileException, BadZipFile, RuntimeError) as error:
         print(f"Операцію зупинено: {error}")
         return 1
     return 0
