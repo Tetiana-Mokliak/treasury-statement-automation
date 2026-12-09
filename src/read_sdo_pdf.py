@@ -45,7 +45,7 @@ def pdf_text(path):
         capture_output=True,
         check=True,
     )
-    return result.stdout.decode("utf-8")
+    return result.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def read_pdf(path, **options):
