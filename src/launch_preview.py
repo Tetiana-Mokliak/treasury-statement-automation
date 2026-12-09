@@ -5,6 +5,7 @@ import io
 import os
 import shutil
 from pathlib import Path
+from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory, mkdtemp
 from zipfile import BadZipFile
 
@@ -15,7 +16,8 @@ from preview_all_funds import (
     preview_all, read_folder, read_refund_confirmations, write_preview,
 )
 from recalculate_general_copy import REPORTS, recalculate
-from sdo_mvp import load_accounts
+from reconcile_general_balances import statement_records, write_reconciliation
+from sdo_mvp import date, load_accounts
 from write_all_funds_copy import read_approved, write_approved
 
 
@@ -117,6 +119,35 @@ def run_write():
             ) from error
         print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
+    if input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
+        run_reconciliation(output, reports, max(row[0] for row in approved))
+
+
+def run_reconciliation(output, reports, latest_approved_date):
+    if shutil.which("pdftotext") is None:
+        raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
+    folder = ask_path("Папка з казначейськими виписками PDF: ")
+    accounts_path = ask_path("Довідник рахунків XLSX: ")
+    if not folder or not accounts_path:
+        raise ValueError("Вкажіть папку з виписками й файл довідника.")
+    cutoff = date(input("Дата, станом на яку підготовлено книги (ДД.ММ.РРРР): ").strip())
+    if cutoff.year != latest_approved_date.year or cutoff < latest_approved_date:
+        raise ValueError(f"Дата звірки має бути в тому самому році й не раніше {latest_approved_date:%d.%m.%Y}.")
+    if input(
+        "Книги містять усі операції до цієї дати включно й жодної пізнішої? Введіть «так»: "
+    ).strip().casefold() != "так":
+        print("Звірку скасовано.")
+        return
+
+    accounts = load_accounts(Path(accounts_path))
+    balances, operations = statement_records(Path(folder), include_operations=("2м" in reports))
+    for report in reports:
+        report_output = output / report
+        balances_csv = report_output / f"Залишки {report}.csv"
+        result = report_output / f"Звірка {report}.csv"
+        write_reconciliation(balances_csv, accounts, balances, operations, cutoff, result, report=report)
+        print(f"Звірка {report}: {result}")
+
 
 def run_preview():
     if shutil.which("pdftotext") is None:
@@ -149,7 +180,7 @@ def main():
         else:
             raise ValueError("Потрібно обрати 1 або 2.")
     except (OSError, ValueError, KeyError, csv.Error, EOFError,
-            InvalidFileException, BadZipFile, RuntimeError) as error:
+            InvalidFileException, BadZipFile, RuntimeError, CalledProcessError) as error:
         print(f"Операцію зупинено: {error}")
         return 1
     return 0

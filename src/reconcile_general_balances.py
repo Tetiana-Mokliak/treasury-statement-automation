@@ -140,6 +140,17 @@ def reconcile(form, accounts, balances, operations, cutoff, *, target_fund="0"):
         yield cutoff.strftime("%d.%m.%Y"), program, form_balance, statement_balance, difference, status, note
 
 
+def write_reconciliation(form_path, accounts, balances, operations, cutoff, output, *, report):
+    fund, balance_cell = REPORTS[report]
+    form = read_form(form_path, balance_cell=balance_cell)
+    rows = list(reconcile(form, accounts, balances, operations, cutoff, target_fund=fund))
+    with output.open("x", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream, delimiter=";")
+        writer.writerow(("Дата за", "КПКВ", "Залишок форми", "Залишок виписки",
+                         "Форма мінус виписка", "Статус", "Примітка"))
+        writer.writerows(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("form", type=Path, help="CSV із залишками форми, перерахований на дату звірки")
@@ -150,16 +161,10 @@ def main():
     parser.add_argument("--form", dest="report", choices=REPORTS, default="2м", help="Форма для звірки")
     args = parser.parse_args()
     try:
-        fund, balance_cell = REPORTS[args.report]
-        form = read_form(args.form, balance_cell=balance_cell)
         accounts = load_accounts(args.accounts)
-        balances, operations = statement_records(args.statements, include_operations=(fund == "0"))
-        rows = list(reconcile(form, accounts, balances, operations, args.cutoff, target_fund=fund))
-        with args.output.open("x", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.writer(stream, delimiter=";")
-            writer.writerow(("Дата за", "КПКВ", "Залишок форми", "Залишок виписки",
-                             "Форма мінус виписка", "Статус", "Примітка"))
-            writer.writerows(rows)
+        balances, operations = statement_records(args.statements, include_operations=(args.report == "2м"))
+        write_reconciliation(args.form, accounts, balances, operations, args.cutoff,
+                             args.output, report=args.report)
     except (OSError, ValueError, KeyError, CalledProcessError, csv.Error) as error:
         parser.exit(1, f"Звірку зупинено: {error}\n")
     print(args.output)
