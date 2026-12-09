@@ -19,3 +19,8 @@ scratch/
 *.key
 *.pfx
 *.p12
+
+# Синтетичний комплект для тесту Windows.
+!examples/windows-4-2/approved.xlsx
+!examples/windows-4-2/accounts.xlsx
+!examples/windows-4-2/statements/example.pdf
