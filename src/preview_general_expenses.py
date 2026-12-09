@@ -64,7 +64,14 @@ def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касов�
                 purpose,
                 re.IGNORECASE,
             )
-            if payroll or vat:
+            separately_reviewed = re.search(
+                r"\b(?:пдфо|єсв|військов\w*\s+зб[іо]р\w*|"
+                r"подат\w*\s+на\s+доходи\s+фізичн\w*\s+осіб|"
+                r"єдин\w*\s+(?:соціальн\w*\s+)?внес\w*)\b",
+                purpose.casefold().replace("i", "і").replace("ï", "ї"),
+            )
+            ordinary_general_expense = target_fund == "0" and not separately_reviewed
+            if payroll or vat or ordinary_general_expense:
                 payment = re.sub(
                     r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*[0-9]{4}\s*[;,]\s*",
                     "", purpose,
