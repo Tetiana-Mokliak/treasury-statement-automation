@@ -2,8 +2,10 @@
 
 import csv
 import io
+import json
 import os
 import shutil
+from datetime import datetime
 from pathlib import Path
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory, mkdtemp
@@ -21,8 +23,53 @@ from sdo_mvp import date, load_accounts
 from write_all_funds_copy import read_approved, write_approved
 
 
-def ask_path(prompt):
-    return input(prompt).strip().strip('"')
+SETTINGS_FIELDS = {
+    "statements": "Папка з казначейськими виписками PDF",
+    "accounts": "Довідник рахунків XLSX",
+    "source": "Папка з вихідними книгами «Звіт 2027»",
+    "results": "Папка для результатів",
+}
+
+
+def settings_path():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TreasuryStatementAutomation" / "settings.json"
+
+
+def ask_path(prompt, default=""):
+    hint = f" [Enter: {default}]" if default else ""
+    return input(f"{prompt}{hint}: ").strip().strip('"') or default
+
+
+def load_settings(path):
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(settings, dict) or any(not isinstance(value, str) for value in settings.values()):
+        raise ValueError("Налаштування шляхів мають некоректний формат.")
+    return settings
+
+
+def configure_paths(path, settings):
+    updated = {}
+    for key, label in SETTINGS_FIELDS.items():
+        value = ask_path(label, settings.get(key, ""))
+        if not value:
+            raise ValueError(f"Вкажіть шлях: {label}.")
+        item = Path(value).resolve()
+        valid = item.is_file() and item.suffix.lower() == ".xlsx" if key == "accounts" else item.is_dir()
+        if not valid:
+            raise ValueError(f"Перевірте шлях: {item}")
+        updated[key] = str(item)
+    if Path(updated["results"]).is_relative_to(updated["source"]):
+        raise ValueError("Папка результатів має бути поза вихідною папкою.")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        staged.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        staged.replace(path)
+    print(f"Шляхи збережено: {path}")
 
 
 def create_preview(folder, accounts, output, *, confirmations=None):
@@ -71,8 +118,8 @@ def export_approved_table(workbook_path, csv_path):
         workbook.close()
 
 
-def run_write():
-    table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»: ")
+def run_write(settings):
+    table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»")
     if not table:
         raise ValueError("Вкажіть шлях до таблиці перегляду.")
     with TemporaryDirectory(prefix="sdo-approved-") as temporary:
@@ -84,8 +131,12 @@ def run_write():
             print("Немає рядків із позначкою «так».")
             return
 
-        source = ask_path("Папка з вихідними книгами «Звіт 2027»: ")
-        destination = ask_path("Шлях до нової папки для результатів: ")
+        source = ask_path(SETTINGS_FIELDS["source"], settings.get("source", ""))
+        default_result = ""
+        if settings.get("results"):
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            default_result = str(Path(settings["results"]) / f"Запис-{stamp}")
+        destination = ask_path("Шлях до нової папки для результатів", default_result)
         if not source or not destination:
             raise ValueError("Вкажіть обидва шляхи.")
         source, destination = Path(source).resolve(), Path(destination).resolve()
@@ -120,14 +171,14 @@ def run_write():
         print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
     if input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
-        run_reconciliation(output, reports, max(row[0] for row in approved))
+        run_reconciliation(output, reports, max(row[0] for row in approved), settings)
 
 
-def run_reconciliation(output, reports, latest_approved_date):
+def run_reconciliation(output, reports, latest_approved_date, settings):
     if shutil.which("pdftotext") is None:
         raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
-    folder = ask_path("Папка з казначейськими виписками PDF: ")
-    accounts_path = ask_path("Довідник рахунків XLSX: ")
+    folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("statements", ""))
+    accounts_path = ask_path(SETTINGS_FIELDS["accounts"], settings.get("accounts", ""))
     if not folder or not accounts_path:
         raise ValueError("Вкажіть папку з виписками й файл довідника.")
     cutoff = date(input("Дата, станом на яку підготовлено книги (ДД.ММ.РРРР): ").strip())
@@ -149,14 +200,14 @@ def run_reconciliation(output, reports, latest_approved_date):
         print(f"Звірка {report}: {result}")
 
 
-def run_preview():
+def run_preview(settings):
     if shutil.which("pdftotext") is None:
         raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
-    folder = ask_path("Папка з виписками PDF: ")
-    accounts = ask_path("Довідник рахунків XLSX: ")
+    folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("statements", ""))
+    accounts = ask_path(SETTINGS_FIELDS["accounts"], settings.get("accounts", ""))
     if not folder or not accounts:
         raise ValueError("Вкажіть папку з виписками й файл довідника.")
-    refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити: ")
+    refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити")
     confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
     output = Path(mkdtemp(prefix="sdo-preview-"))
     path = create_preview(Path(folder), Path(accounts), output, confirmations=confirmations)
@@ -171,14 +222,20 @@ def main():
     try:
         print("1. Переглянути виписки")
         print("2. Записати погоджені")
-        mode = input("Оберіть 1 або 2: ").strip()
+        print("3. Налаштувати шляхи")
+        mode = input("Оберіть 1, 2 або 3: ").strip()
+        path = settings_path()
+        settings = load_settings(path)
         if mode == "1":
-            run_preview()
+            run_preview(settings)
         elif mode == "2":
-            run_write()
+            run_write(settings)
+            input("Натисніть Enter, щоб закрити вікно.")
+        elif mode == "3":
+            configure_paths(path, settings)
             input("Натисніть Enter, щоб закрити вікно.")
         else:
-            raise ValueError("Потрібно обрати 1 або 2.")
+            raise ValueError("Потрібно обрати 1, 2 або 3.")
     except (OSError, ValueError, KeyError, csv.Error, EOFError,
             InvalidFileException, BadZipFile, RuntimeError, CalledProcessError) as error:
         print(f"Операцію зупинено: {error}")
