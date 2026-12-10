@@ -51,7 +51,7 @@ def load_settings(path):
 
 
 def configure_paths(path, settings):
-    updated = {}
+    updated = dict(settings)
     for key, label in SETTINGS_FIELDS.items():
         value = ask_path(label, settings.get(key, ""))
         if not value:
@@ -64,12 +64,16 @@ def configure_paths(path, settings):
     if Path(updated["results"]).is_relative_to(updated["source"]):
         raise ValueError("Папка результатів має бути поза вихідною папкою.")
 
+    save_settings(path, updated)
+    print(f"Шляхи збережено: {path}")
+
+
+def save_settings(path, settings):
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as temporary:
         staged = Path(temporary) / path.name
-        staged.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        staged.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         staged.replace(path)
-    print(f"Шляхи збережено: {path}")
 
 
 def create_preview(folder, accounts, output, *, confirmations=None):
@@ -118,8 +122,11 @@ def export_approved_table(workbook_path, csv_path):
         workbook.close()
 
 
-def run_write(settings):
-    table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»")
+def run_write(settings, *, full_cycle=False):
+    last_preview = settings.get("last_preview", "")
+    if last_preview and not Path(last_preview).is_file():
+        last_preview = ""
+    table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»", last_preview)
     if not table:
         raise ValueError("Вкажіть шлях до таблиці перегляду.")
     with TemporaryDirectory(prefix="sdo-approved-") as temporary:
@@ -144,18 +151,31 @@ def run_write(settings):
             raise ValueError("Папка джерела й батьківська папка результату мають існувати.")
         if destination.exists() or destination.is_relative_to(source):
             raise ValueError("Вкажіть нову папку результату поза вихідною папкою.")
-        if input(f"Записати {count} погоджених рядків? Введіть «так»: ").strip().casefold() != "так":
+        updated_folders = {row[2].parts[0] for row in approved}
+        reports = [name for name, setup in REPORTS.items() if setup[0] in updated_folders]
+        latest_date = max(row[0] for row in approved)
+        if full_cycle:
+            folder, accounts_path, cutoff = ask_reconciliation_inputs(latest_date, settings)
+            print(f"Рядків до запису: {count}. Форми: {', '.join(reports)}.")
+            confirmation = (
+                f"Записати, перерахувати й звірити на {cutoff:%d.%m.%Y}? "
+                "Введіть «так», якщо книги після запису міститимуть усі операції до цієї дати "
+                "включно й жодної пізнішої: "
+            )
+        else:
+            confirmation = f"Записати {count} погоджених рядків? Введіть «так»: "
+        if input(confirmation).strip().casefold() != "так":
             print("Запис скасовано.")
             return
 
+        if full_cycle:
+            reconciliation_data = read_reconciliation_inputs(folder, accounts_path, reports)
         written = write_approved(approved_csv, source, destination)
         print(f"Записано рядків: {written}")
         print(f"Копії книг: {destination}")
 
-    updated_folders = {row[2].parts[0] for row in approved}
-    reports = [name for name, setup in REPORTS.items() if setup[0] in updated_folders]
     print(f"Форми з новими записами: {', '.join(reports)}")
-    if input("Перерахувати ці форми в Excel? Введіть «так»: ").strip().casefold() != "так":
+    if not full_cycle and input("Перерахувати ці форми в Excel? Введіть «так»: ").strip().casefold() != "так":
         return
 
     output = Path(mkdtemp(prefix="calc-", dir=destination.parent))
@@ -170,11 +190,13 @@ def run_write(settings):
             ) from error
         print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
-    if input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
-        run_reconciliation(output, reports, max(row[0] for row in approved), settings)
+    if full_cycle:
+        save_reconciliation(output, reports, cutoff, *reconciliation_data, open_result=True)
+    elif input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
+        run_reconciliation(output, reports, latest_date, settings)
 
 
-def run_reconciliation(output, reports, latest_approved_date, settings):
+def ask_reconciliation_inputs(latest_approved_date, settings):
     if shutil.which("pdftotext") is None:
         raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
     folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("statements", ""))
@@ -184,23 +206,44 @@ def run_reconciliation(output, reports, latest_approved_date, settings):
     cutoff = date(input("Дата, станом на яку підготовлено книги (ДД.ММ.РРРР): ").strip())
     if cutoff.year != latest_approved_date.year or cutoff < latest_approved_date:
         raise ValueError(f"Дата звірки має бути в тому самому році й не раніше {latest_approved_date:%d.%m.%Y}.")
+    return Path(folder), Path(accounts_path), cutoff
+
+
+def run_reconciliation(output, reports, latest_approved_date, settings):
+    folder, accounts_path, cutoff = ask_reconciliation_inputs(latest_approved_date, settings)
     if input(
         "Книги містять усі операції до цієї дати включно й жодної пізнішої? Введіть «так»: "
     ).strip().casefold() != "так":
         print("Звірку скасовано.")
         return
 
-    accounts = load_accounts(Path(accounts_path))
-    balances, operations = statement_records(Path(folder), include_operations=("2м" in reports))
+    data = read_reconciliation_inputs(folder, accounts_path, reports)
+    save_reconciliation(output, reports, cutoff, *data)
+
+
+def read_reconciliation_inputs(folder, accounts_path, reports):
+    accounts = load_accounts(accounts_path)
+    balances, operations = statement_records(folder, include_operations=("2м" in reports))
+    return accounts, balances, operations
+
+
+def save_reconciliation(output, reports, cutoff, accounts, balances, operations, *, open_result=False):
+    results = []
     for report in reports:
         report_output = output / report
         balances_csv = report_output / f"Залишки {report}.csv"
         result = report_output / f"Звірка {report}.csv"
         write_reconciliation(balances_csv, accounts, balances, operations, cutoff, result, report=report)
         print(f"Звірка {report}: {result}")
+        results.append(result)
+    if open_result:
+        try:
+            os.startfile(results[0] if len(results) == 1 else output)
+        except OSError as error:
+            print(f"Звірку збережено. Відкрийте результат вручну. {error}")
 
 
-def run_preview(settings):
+def run_preview(settings, settings_file):
     if shutil.which("pdftotext") is None:
         raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
     folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("statements", ""))
@@ -212,6 +255,7 @@ def run_preview(settings):
     output = Path(mkdtemp(prefix="sdo-preview-"))
     path = create_preview(Path(folder), Path(accounts), output, confirmations=confirmations)
     print(f"Таблиця перегляду: {path}")
+    save_settings(settings_file, {**settings, "last_preview": str(path.resolve())})
     try:
         os.startfile(path)
     except OSError as error:
@@ -223,19 +267,20 @@ def main():
         print("1. Переглянути виписки")
         print("2. Записати погоджені")
         print("3. Налаштувати шляхи")
-        mode = input("Оберіть 1, 2 або 3: ").strip()
+        print("4. Записати, перерахувати й звірити")
+        mode = input("Оберіть 1, 2, 3 або 4: ").strip()
         path = settings_path()
         settings = load_settings(path)
         if mode == "1":
-            run_preview(settings)
-        elif mode == "2":
-            run_write(settings)
+            run_preview(settings, path)
+        elif mode in {"2", "4"}:
+            run_write(settings, full_cycle=(mode == "4"))
             input("Натисніть Enter, щоб закрити вікно.")
         elif mode == "3":
             configure_paths(path, settings)
             input("Натисніть Enter, щоб закрити вікно.")
         else:
-            raise ValueError("Потрібно обрати 1, 2 або 3.")
+            raise ValueError("Потрібно обрати 1, 2, 3 або 4.")
     except (OSError, ValueError, KeyError, csv.Error, EOFError,
             InvalidFileException, BadZipFile, RuntimeError, CalledProcessError) as error:
         print(f"Операцію зупинено: {error}")
