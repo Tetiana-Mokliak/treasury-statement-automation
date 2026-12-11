@@ -126,7 +126,12 @@ def run_write(settings, *, full_cycle=False):
     last_preview = settings.get("last_preview", "")
     if last_preview and not Path(last_preview).is_file():
         last_preview = ""
-    table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»", last_preview)
+    if full_cycle:
+        if not last_preview:
+            raise ValueError("Спочатку створіть таблицю через пункт 1, погодьте рядки й збережіть XLSX.")
+        table = last_preview
+    else:
+        table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»", last_preview)
     if not table:
         raise ValueError("Вкажіть шлях до таблиці перегляду.")
     with TemporaryDirectory(prefix="sdo-approved-") as temporary:
@@ -138,24 +143,27 @@ def run_write(settings, *, full_cycle=False):
             print("Немає рядків із позначкою «так».")
             return
 
-        source = ask_path(SETTINGS_FIELDS["source"], settings.get("source", ""))
-        default_result = ""
-        if settings.get("results"):
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            default_result = str(Path(settings["results"]) / f"Запис-{stamp}")
-        destination = ask_path("Шлях до нової папки для результатів", default_result)
-        if not source or not destination:
-            raise ValueError("Вкажіть обидва шляхи.")
-        source, destination = Path(source).resolve(), Path(destination).resolve()
-        if not source.is_dir() or not destination.parent.is_dir():
-            raise ValueError("Папка джерела й батьківська папка результату мають існувати.")
-        if destination.exists() or destination.is_relative_to(source):
-            raise ValueError("Вкажіть нову папку результату поза вихідною папкою.")
+        if full_cycle:
+            source, results, folder, accounts_path = full_cycle_paths(settings, table)
+        else:
+            source = ask_path(SETTINGS_FIELDS["source"], settings.get("source", ""))
+            default_result = ""
+            if settings.get("results"):
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                default_result = str(Path(settings["results"]) / f"Запис-{stamp}")
+            destination = ask_path("Шлях до нової папки для результатів", default_result)
+            if not source or not destination:
+                raise ValueError("Вкажіть обидва шляхи.")
+            source, destination = Path(source).resolve(), Path(destination).resolve()
+            if not source.is_dir() or not destination.parent.is_dir():
+                raise ValueError("Папка джерела й батьківська папка результату мають існувати.")
+            if destination.exists() or destination.is_relative_to(source):
+                raise ValueError("Вкажіть нову папку результату поза вихідною папкою.")
         updated_folders = {row[2].parts[0] for row in approved}
         reports = [name for name, setup in REPORTS.items() if setup[0] in updated_folders]
         latest_date = max(row[0] for row in approved)
         if full_cycle:
-            folder, accounts_path, cutoff = ask_reconciliation_inputs(latest_date, settings)
+            cutoff = ask_cutoff(latest_date)
             print(f"Рядків до запису: {count}. Форми: {', '.join(reports)}.")
             confirmation = (
                 f"Записати, перерахувати й звірити на {cutoff:%d.%m.%Y}? "
@@ -170,6 +178,9 @@ def run_write(settings, *, full_cycle=False):
 
         if full_cycle:
             reconciliation_data = read_reconciliation_inputs(folder, accounts_path, reports)
+            output = Path(mkdtemp(prefix=f"Запуск-{cutoff:%Y%m%d}-", dir=results))
+            destination = output / "Рознесення"
+            print(f"Папка запуску: {output}")
         written = write_approved(approved_csv, source, destination)
         print(f"Записано рядків: {written}")
         print(f"Копії книг: {destination}")
@@ -178,8 +189,9 @@ def run_write(settings, *, full_cycle=False):
     if not full_cycle and input("Перерахувати ці форми в Excel? Введіть «так»: ").strip().casefold() != "так":
         return
 
-    output = Path(mkdtemp(prefix="calc-", dir=destination.parent))
-    print(f"Папка перерахунку: {output}")
+    if not full_cycle:
+        output = Path(mkdtemp(prefix="calc-", dir=destination.parent))
+        print(f"Папка перерахунку: {output}")
     for report in reports:
         report_output = output / report
         try:
@@ -196,6 +208,24 @@ def run_write(settings, *, full_cycle=False):
         run_reconciliation(output, reports, latest_date, settings)
 
 
+def full_cycle_paths(settings, table):
+    if not all(settings.get(key) for key in SETTINGS_FIELDS):
+        raise ValueError("Спочатку збережіть усі шляхи через пункт 3.")
+    paths = {key: Path(settings[key]).resolve() for key in SETTINGS_FIELDS}
+    print(f"Таблиця перегляду: {table}")
+    for key, label in SETTINGS_FIELDS.items():
+        print(f"{label}: {paths[key]}")
+    for key, path in paths.items():
+        valid = path.is_file() and path.suffix.lower() == ".xlsx" if key == "accounts" else path.is_dir()
+        if not valid:
+            raise ValueError(f"Шлях недоступний: {path}. Оновіть його через пункт 3.")
+    if paths["results"].is_relative_to(paths["source"]):
+        raise ValueError("Папка результатів має бути поза вихідною папкою. Оновіть її через пункт 3.")
+    if shutil.which("pdftotext") is None:
+        raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
+    return paths["source"], paths["results"], paths["statements"], paths["accounts"]
+
+
 def ask_reconciliation_inputs(latest_approved_date, settings):
     if shutil.which("pdftotext") is None:
         raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
@@ -203,10 +233,14 @@ def ask_reconciliation_inputs(latest_approved_date, settings):
     accounts_path = ask_path(SETTINGS_FIELDS["accounts"], settings.get("accounts", ""))
     if not folder or not accounts_path:
         raise ValueError("Вкажіть папку з виписками й файл довідника.")
+    return Path(folder), Path(accounts_path), ask_cutoff(latest_approved_date)
+
+
+def ask_cutoff(latest_approved_date):
     cutoff = date(input("Дата, станом на яку підготовлено книги (ДД.ММ.РРРР): ").strip())
     if cutoff.year != latest_approved_date.year or cutoff < latest_approved_date:
         raise ValueError(f"Дата звірки має бути в тому самому році й не раніше {latest_approved_date:%d.%m.%Y}.")
-    return Path(folder), Path(accounts_path), cutoff
+    return cutoff
 
 
 def run_reconciliation(output, reports, latest_approved_date, settings):
