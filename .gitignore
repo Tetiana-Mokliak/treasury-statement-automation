@@ -24,3 +24,7 @@ scratch/
 !examples/windows-4-2/approved.xlsx
 !examples/windows-4-2/accounts.xlsx
 !examples/windows-4-2/statements/example.pdf
+
+# Синтетичний комплект для імпорту виписки 4-2м.
+!examples/windows-4-2-import/accounts.xlsx
+!examples/windows-4-2-import/statements/example.pdf
