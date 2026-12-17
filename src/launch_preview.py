@@ -15,7 +15,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from preview_all_funds import (
-    preview_all, read_folder, read_refund_confirmations, write_preview,
+    READY, preview_all, read_folder, read_refund_confirmations, write_preview,
 )
 from recalculate_general_copy import REPORTS, recalculate
 from reconcile_general_balances import statement_records, write_reconciliation
@@ -100,7 +100,7 @@ def create_preview(folder, accounts, output, *, confirmations=None):
     return book_path
 
 
-def export_approved_table(workbook_path, csv_path):
+def export_approved_table(workbook_path, csv_path, *, batch=False):
     workbook = load_workbook(workbook_path, read_only=True)
     try:
         rows = iter(workbook["Перегляд"].iter_rows())
@@ -108,16 +108,27 @@ def export_approved_table(workbook_path, csv_path):
         if header.count("Погоджено") != 1:
             raise ValueError("У таблиці потрібна одна колонка «Погоджено».")
         approval_column = header.index("Погоджено")
+        if batch:
+            if header.count("Статус") != 1:
+                raise ValueError("Для пакета потрібна одна колонка «Статус».")
+            status_column = header.index("Статус")
         with csv_path.open("x", encoding="utf-8-sig", newline="") as stream:
             writer = csv.writer(stream, delimiter=";")
             writer.writerow(header)
             for number, row in enumerate(rows, 2):
-                approval = row[approval_column].value
-                if str(approval or "").strip().casefold() == "так" and any(
-                    cell.data_type == "f" for cell in row
-                ):
-                    raise ValueError(f"Рядок {number}: погоджений рядок містить формулу.")
-                writer.writerow(cell.value for cell in row)
+                values = [cell.value for cell in row]
+                approval = str(values[approval_column] or "").strip().casefold()
+                if batch:
+                    ready = values[status_column] == READY
+                    if ready and approval not in {"", "так", "виключити"}:
+                        raise ValueError(
+                            f"Рядок {number}: використайте позначку «Виключити» або залиште клітинку порожньою."
+                        )
+                    approval = "так" if ready and approval != "виключити" else ""
+                    values[approval_column] = approval
+                if approval == "так" and any(cell.data_type == "f" for cell in row):
+                    raise ValueError(f"Рядок {number}: рядок до запису містить формулу.")
+                writer.writerow(values)
     finally:
         workbook.close()
 
@@ -128,7 +139,7 @@ def run_write(settings, *, full_cycle=False):
         last_preview = ""
     if full_cycle:
         if not last_preview:
-            raise ValueError("Спочатку створіть таблицю через пункт 1, погодьте рядки й збережіть XLSX.")
+            raise ValueError("Спочатку створіть таблицю перегляду через пункт 1.")
         table = last_preview
     else:
         table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»", last_preview)
@@ -136,11 +147,11 @@ def run_write(settings, *, full_cycle=False):
         raise ValueError("Вкажіть шлях до таблиці перегляду.")
     with TemporaryDirectory(prefix="sdo-approved-") as temporary:
         approved_csv = Path(temporary) / "approved.csv"
-        export_approved_table(Path(table), approved_csv)
+        export_approved_table(Path(table), approved_csv, batch=full_cycle)
         approved = list(read_approved(approved_csv))
         count = len(approved)
         if not count:
-            print("Немає рядків із позначкою «так».")
+            print("Пакет порожній." if full_cycle else "Немає рядків із позначкою «так».")
             return
 
         if full_cycle:
@@ -163,8 +174,8 @@ def run_write(settings, *, full_cycle=False):
         reports = [name for name, setup in REPORTS.items() if setup[0] in updated_folders]
         latest_date = max(row[0] for row in approved)
         if full_cycle:
+            print(f"Рядків у пакеті до запису: {count}. Форми: {', '.join(reports)}.")
             cutoff = ask_cutoff(latest_date)
-            print(f"Рядків до запису: {count}. Форми: {', '.join(reports)}.")
             confirmation = (
                 f"Записати, перерахувати й звірити на {cutoff:%d.%m.%Y}? "
                 "Введіть «так», якщо книги після запису міститимуть усі операції до цієї дати "
