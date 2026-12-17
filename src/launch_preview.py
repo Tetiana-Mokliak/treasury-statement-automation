@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 from datetime import datetime
+from hashlib import file_digest
 from pathlib import Path
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory, mkdtemp
@@ -73,6 +74,25 @@ def ask_preview_path(key, settings):
     return None
 
 
+def store_accounts(source, settings_file):
+    directory = settings_file.resolve().parent / "accounts"
+    source = source.resolve()
+    if source.parent == directory and source.is_file():
+        return source
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=directory) as temporary:
+        staged = Path(temporary) / "accounts.xlsx"
+        shutil.copyfile(source, staged)
+        if not load_accounts(staged):
+            raise ValueError("У довіднику XLSX немає рахунків.")
+        with staged.open("rb") as stream:
+            version = file_digest(stream, "sha256").hexdigest()
+        stored = directory / f"{version}.xlsx"
+        if not stored.exists():
+            staged.replace(stored)
+    return stored
+
+
 def configure_paths(path, settings):
     updated = dict(settings)
     for key, label in SETTINGS_FIELDS.items():
@@ -86,6 +106,7 @@ def configure_paths(path, settings):
     if Path(updated["results"]).is_relative_to(updated["source"]):
         raise ValueError("Папка результатів має бути поза вихідною папкою.")
 
+    updated["accounts"] = str(store_accounts(Path(updated["accounts"]), path))
     save_settings(path, updated)
     print(f"Шляхи збережено: {path}")
 
@@ -323,17 +344,22 @@ def run_preview(settings, settings_file):
     if folder is None:
         print("Перегляд скасовано.")
         return
-    accounts = ask_preview_path("accounts", settings)
+    saved_accounts = settings.get("accounts")
+    accounts = Path(saved_accounts) if saved_accounts else None
+    if accounts is None or not valid_settings_path("accounts", accounts):
+        accounts = ask_preview_path("accounts", settings)
     if accounts is None:
         print("Перегляд скасовано.")
         return
     refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити")
     confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
+    accounts = store_accounts(accounts, settings_file)
     output = Path(mkdtemp(prefix="sdo-preview-"))
     path = create_preview(folder, accounts, output, confirmations=confirmations)
     print(f"Таблиця перегляду: {path}")
     save_settings(settings_file, {
         **settings,
+        "accounts": str(accounts),
         "last_preview": str(path.resolve()),
         "preview_statements": str(folder),
         "preview_accounts": str(accounts),
