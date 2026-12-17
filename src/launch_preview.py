@@ -50,6 +50,29 @@ def load_settings(path):
     return settings
 
 
+def valid_settings_path(key, path):
+    if key == "accounts":
+        return path.is_file() and path.suffix.lower() == ".xlsx"
+    return path.is_dir()
+
+
+def ask_preview_path(key, settings):
+    label = SETTINGS_FIELDS[key]
+    value = ask_path(label, settings.get(key, ""))
+    while value:
+        path = Path(value).resolve()
+        if valid_settings_path(key, path):
+            if key != "statements" or any(
+                entry.is_file() and entry.suffix.lower() == ".pdf" for entry in path.iterdir()
+            ):
+                return path
+            print(f"У папці немає PDF: {path}")
+        else:
+            print(f"Недоступний шлях або неправильний тип: {path}")
+        value = ask_path(f"{label}. Введіть виправлений шлях або натисніть Enter для скасування")
+    return None
+
+
 def configure_paths(path, settings):
     updated = dict(settings)
     for key, label in SETTINGS_FIELDS.items():
@@ -57,8 +80,7 @@ def configure_paths(path, settings):
         if not value:
             raise ValueError(f"Вкажіть шлях: {label}.")
         item = Path(value).resolve()
-        valid = item.is_file() and item.suffix.lower() == ".xlsx" if key == "accounts" else item.is_dir()
-        if not valid:
+        if not valid_settings_path(key, item):
             raise ValueError(f"Перевірте шлях: {item}")
         updated[key] = str(item)
     if Path(updated["results"]).is_relative_to(updated["source"]):
@@ -220,15 +242,21 @@ def run_write(settings, *, full_cycle=False):
 
 
 def full_cycle_paths(settings, table):
-    if not all(settings.get(key) for key in SETTINGS_FIELDS):
-        raise ValueError("Спочатку збережіть усі шляхи через пункт 3.")
-    paths = {key: Path(settings[key]).resolve() for key in SETTINGS_FIELDS}
+    if not all(settings.get(key) for key in ("source", "results")):
+        raise ValueError("Збережіть папки вихідних книг і результатів через пункт 3.")
+    if not all(settings.get(key) for key in ("preview_statements", "preview_accounts")):
+        raise ValueError("Створіть перегляд через пункт 1, щоб зберегти джерела для звірки.")
+    paths = {
+        key: Path(settings[f"preview_{key}" if key in {"statements", "accounts"} else key]).resolve()
+        for key in SETTINGS_FIELDS
+    }
     print(f"Таблиця перегляду: {table}")
     for key, label in SETTINGS_FIELDS.items():
-        print(f"{label}: {paths[key]}")
-    for key, path in paths.items():
-        valid = path.is_file() and path.suffix.lower() == ".xlsx" if key == "accounts" else path.is_dir()
-        if not valid:
+        path = paths[key]
+        print(f"{label}: {path}")
+        if not valid_settings_path(key, path):
+            if key in {"statements", "accounts"}:
+                raise ValueError(f"Джерело перегляду недоступне: {path}. Створіть новий перегляд через пункт 1.")
             raise ValueError(f"Шлях недоступний: {path}. Оновіть його через пункт 3.")
     if paths["results"].is_relative_to(paths["source"]):
         raise ValueError("Папка результатів має бути поза вихідною папкою. Оновіть її через пункт 3.")
@@ -291,16 +319,25 @@ def save_reconciliation(output, reports, cutoff, accounts, balances, operations,
 def run_preview(settings, settings_file):
     if shutil.which("pdftotext") is None:
         raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
-    folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("statements", ""))
-    accounts = ask_path(SETTINGS_FIELDS["accounts"], settings.get("accounts", ""))
-    if not folder or not accounts:
-        raise ValueError("Вкажіть папку з виписками й файл довідника.")
+    folder = ask_preview_path("statements", settings)
+    if folder is None:
+        print("Перегляд скасовано.")
+        return
+    accounts = ask_preview_path("accounts", settings)
+    if accounts is None:
+        print("Перегляд скасовано.")
+        return
     refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити")
     confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
     output = Path(mkdtemp(prefix="sdo-preview-"))
-    path = create_preview(Path(folder), Path(accounts), output, confirmations=confirmations)
+    path = create_preview(folder, accounts, output, confirmations=confirmations)
     print(f"Таблиця перегляду: {path}")
-    save_settings(settings_file, {**settings, "last_preview": str(path.resolve())})
+    save_settings(settings_file, {
+        **settings,
+        "last_preview": str(path.resolve()),
+        "preview_statements": str(folder),
+        "preview_accounts": str(accounts),
+    })
     try:
         os.startfile(path)
     except OSError as error:
