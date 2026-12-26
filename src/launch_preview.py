@@ -337,6 +337,20 @@ def save_reconciliation(output, reports, cutoff, accounts, balances, operations,
             print(f"Звірку збережено. Відкрийте результат вручну. {error}")
 
 
+def prepare_preview(folder, accounts, settings, settings_file, *, confirmations=None):
+    accounts = store_accounts(accounts, settings_file)
+    output = Path(mkdtemp(prefix="sdo-preview-"))
+    path = create_preview(folder, accounts, output, confirmations=confirmations)
+    save_settings(settings_file, {
+        **settings,
+        "accounts": str(accounts),
+        "last_preview": str(path.resolve()),
+        "preview_statements": str(folder),
+        "preview_accounts": str(accounts),
+    })
+    return path
+
+
 def run_preview(settings, settings_file):
     if shutil.which("pdftotext") is None:
         raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
@@ -353,17 +367,8 @@ def run_preview(settings, settings_file):
         return
     refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити")
     confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
-    accounts = store_accounts(accounts, settings_file)
-    output = Path(mkdtemp(prefix="sdo-preview-"))
-    path = create_preview(folder, accounts, output, confirmations=confirmations)
+    path = prepare_preview(folder, accounts, settings, settings_file, confirmations=confirmations)
     print(f"Таблиця перегляду: {path}")
-    save_settings(settings_file, {
-        **settings,
-        "accounts": str(accounts),
-        "last_preview": str(path.resolve()),
-        "preview_statements": str(folder),
-        "preview_accounts": str(accounts),
-    })
     try:
         os.startfile(path)
     except OSError as error:

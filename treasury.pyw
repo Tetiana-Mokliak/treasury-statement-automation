@@ -1,8 +1,11 @@
 """Налаштування джерел казначейських виписок у вікні Windows."""
 
+import os
+import shutil
 import sys
 import tkinter as tk
 from pathlib import Path
+from subprocess import CalledProcessError
 from tkinter import filedialog, messagebox, ttk
 from zipfile import BadZipFile
 
@@ -42,8 +45,10 @@ class SourcesWindow:
         ttk.Label(panel, textvariable=self.accounts_text, wraplength=440).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(4, 16)
         )
+        self.import_button = ttk.Button(panel, text="Імпортувати виписки", command=self.import_statements)
+        self.import_button.grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(panel, textvariable=self.status, wraplength=440).grid(
-            row=5, column=0, columnspan=2, sticky="w"
+            row=6, column=0, columnspan=2, sticky="w"
         )
         self.refresh()
 
@@ -96,6 +101,36 @@ class SourcesWindow:
             )
             return
         self.status.set("Локальну копію довідника збережено.")
+
+
+    def import_statements(self):
+        self.import_button.state(["disabled"])
+        try:
+            settings = self.backend.load_settings(self.settings_file)
+            folder = settings.get("statements")
+            if not folder or not Path(folder).is_dir():
+                raise ValueError("Натисніть «Вибрати папку…» та вкажіть папку з виписками PDF.")
+            accounts = settings.get("accounts")
+            if not accounts or not self.backend.valid_settings_path("accounts", Path(accounts)):
+                raise ValueError("Натисніть «Підключити довідник…» та виберіть файл XLSX.")
+            if shutil.which("pdftotext") is None:
+                raise ValueError("Для читання PDF потрібен Poppler із командою pdftotext.")
+            self.status.set("Читаємо виписки…")
+            self.root.update_idletasks()
+            path = self.backend.prepare_preview(
+                Path(folder), Path(accounts), settings, self.settings_file
+            )
+        except (OSError, ValueError, KeyError, BadZipFile, CalledProcessError) as error:
+            self.status.set("Імпорт зупинено.")
+            messagebox.showerror("Не вдалося імпортувати виписки", str(error), parent=self.root)
+            return
+        finally:
+            self.import_button.state(["!disabled"])
+        self.status.set(f"Перегляд збережено: {path}")
+        try:
+            os.startfile(path)
+        except OSError:
+            messagebox.showinfo("Перегляд збережено", str(path), parent=self.root)
 
 
 def main():
