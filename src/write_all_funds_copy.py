@@ -3,11 +3,14 @@
 import argparse
 import csv
 import re
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
+from posixpath import join, normpath
 from tempfile import TemporaryDirectory
+from zipfile import BadZipFile, ZipFile
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
@@ -133,6 +136,74 @@ def write_single(sheet, day, title, column, kekv, amount, operation, description
     cell.comment = Comment(marker, "СДО")
 
 
+RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def link_parts(archive):
+    """Порядок externalReference визначає номери зовнішніх книг у формулах."""
+    workbook = ET.fromstring(archive.read("xl/workbook.xml"))
+    rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    parts = []
+    for ref in workbook.findall("{*}externalReferences/{*}externalReference"):
+        rid = ref.get(RID)
+        matches = [r for r in rels if r.get("Id") == rid]
+        if not rid or len(matches) != 1 or not matches[0].get("Type", "").endswith("/externalLink"):
+            raise ValueError(f"Неоднозначний зв’язок книги {rid}.")
+        target = matches[0].get("Target", "")
+        part = normpath(join("xl", target)).lstrip("/")
+        if not re.fullmatch(r"xl/externalLinks/[^/]+\.xml", part) or part in parts:
+            raise ValueError(f"Неочікувана частина зовнішнього зв’язку {part}.")
+        parts.append(part)
+    return parts
+
+
+def link_pair(part):
+    return part, part.replace("externalLinks/", "externalLinks/_rels/") + ".rels"
+
+
+def preserve_external_links(source, target):
+    """Переносити XML і кеш без повторної серіалізації лише в тимчасову копію."""
+    staged = target.with_suffix(".tmp")
+    try:
+        with ZipFile(source) as original, ZipFile(target) as saved:
+            parts = link_parts(original)
+            if parts != link_parts(saved):
+                raise ValueError("Змінився порядок або склад зовнішніх зв’язків.")
+            if not parts:
+                return
+            names = {name for part in parts for name in link_pair(part)}
+            for archive in (original, saved):
+                members = [n for n in archive.namelist() if n.startswith("xl/externalLinks/")
+                           and not n.endswith("/")]
+                if len(members) != len(names) or set(members) != names:
+                    raise ValueError("Неповний або неоднозначний набір зовнішніх зв’язків.")
+            with ZipFile(staged, "w") as output:
+                for entry in saved.infolist():
+                    name = entry.filename
+                    data = original.read(name) if name in names else saved.read(entry)
+                    output.writestr(entry, data)
+
+        with ZipFile(staged) as result:
+            for part in link_parts(result):
+                xml, relationships = link_pair(part)
+                root = ET.fromstring(result.read(xml))
+                book = root.find("{*}externalBook")
+                if book is None:
+                    continue
+                records = ET.fromstring(result.read(relationships))
+                ids = [book.get(RID)] + [node.get(RID) for node in book.iter()
+                                         if node is not book and RID in node.attrib]
+                for rid in ids:
+                    matches = [r for r in records if r.get("Id") == rid]
+                    if (not rid or len(matches) != 1 or not matches[0].get("Target")
+                            or matches[0].get("TargetMode") != "External"
+                            or not matches[0].get("Type", "").endswith("/externalLinkPath")):
+                        raise ValueError(f"{part}: некоректний зовнішній зв’язок {rid}.")
+        staged.replace(target)
+    except (BadZipFile, ET.ParseError, KeyError, ValueError) as error:
+        raise ValueError(f"{target.name}: {error}") from error
+
+
 def write_approved(preview, source, destination):
     rows = list(read_approved(preview))
     if not rows:
@@ -187,6 +258,7 @@ def write_approved(preview, source, destination):
                 target = staged / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 book.save(target)
+                preserve_external_links(source / path, target)
             if destination.exists():
                 raise FileExistsError(f"Папка результату вже існує: {destination}")
             staged.rename(destination)
