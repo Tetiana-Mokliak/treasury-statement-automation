@@ -20,6 +20,7 @@ from preview_all_funds import (
 )
 from recalculate_general_copy import REPORTS, recalculate
 from reconcile_general_balances import statement_records, write_reconciliation
+from read_sdo_pdf import find_pdftotext
 from sdo_mvp import date, load_accounts
 from write_all_funds_copy import read_approved, write_approved
 
@@ -332,14 +333,14 @@ def full_cycle_paths(settings, table):
             raise ValueError(f"Шлях недоступний: {path}. Оновіть його через пункт 3.")
     if paths["results"].is_relative_to(paths["source"]):
         raise ValueError("Папка результатів має бути поза вихідною папкою. Оновіть її через пункт 3.")
-    if shutil.which("pdftotext") is None:
-        raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
+    if find_pdftotext() is None:
+        raise ValueError("Для звірки перевірте TREASURY_POPPLER або pdftotext у PATH.")
     return paths["source"], paths["results"], paths["statements"], paths["accounts"]
 
 
 def ask_reconciliation_inputs(latest_approved_date, settings):
-    if shutil.which("pdftotext") is None:
-        raise ValueError("Для звірки потрібен Poppler із командою pdftotext у PATH.")
+    if find_pdftotext() is None:
+        raise ValueError("Для звірки перевірте TREASURY_POPPLER або pdftotext у PATH.")
     folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("statements", ""))
     accounts_path = ask_path(SETTINGS_FIELDS["accounts"], settings.get("accounts", ""))
     if not folder or not accounts_path:
@@ -388,9 +389,20 @@ def save_reconciliation(output, reports, cutoff, accounts, balances, operations,
             print(f"Звірку збережено. Відкрийте результат вручну. {error}")
 
 
+def preview_directory(settings):
+    value = settings.get("results")
+    if not value or not Path(value).is_dir():
+        raise ValueError("Виберіть доступну папку результатів у вікні або через пункт 3.")
+    results = Path(value).resolve()
+    if settings.get("source") and results.is_relative_to(Path(settings["source"]).resolve()):
+        raise ValueError("Папка результатів має бути поза папкою вихідних книг.")
+    return results
+
+
 def prepare_preview(folder, accounts, settings, settings_file, *, confirmations=None):
+    results = preview_directory(settings)
     accounts = store_accounts(accounts, settings_file)
-    output = Path(mkdtemp(prefix="sdo-preview-"))
+    output = Path(mkdtemp(prefix="sdo-preview-", dir=results))
     path = create_preview(folder, accounts, output, confirmations=confirmations)
     save_settings(settings_file, {
         **settings,
@@ -403,8 +415,8 @@ def prepare_preview(folder, accounts, settings, settings_file, *, confirmations=
 
 
 def run_preview(settings, settings_file):
-    if shutil.which("pdftotext") is None:
-        raise ValueError("Windows не знаходить pdftotext. Потрібен Poppler у PATH.")
+    if find_pdftotext() is None:
+        raise ValueError("Windows не знаходить pdftotext. Перевірте TREASURY_POPPLER або PATH.")
     folder = ask_preview_path("statements", settings)
     if folder is None:
         print("Перегляд скасовано.")
@@ -416,6 +428,12 @@ def run_preview(settings, settings_file):
     if accounts is None:
         print("Перегляд скасовано.")
         return
+    if not settings.get("results") or not Path(settings["results"]).is_dir():
+        results = ask_preview_path("results", settings)
+        if results is None:
+            print("Перегляд скасовано.")
+            return
+        settings = {**settings, "results": str(results)}
     refunds = ask_path("CSV підтверджених повернень або Enter, щоб пропустити")
     confirmations = read_refund_confirmations(Path(refunds)) if refunds else None
     path = prepare_preview(folder, accounts, settings, settings_file, confirmations=confirmations)

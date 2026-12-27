@@ -11,9 +11,12 @@ import xlrd
 parser = argparse.ArgumentParser(description="Підготовка локальних тестових копій 4-1м")
 parser.add_argument("account", help="Власний IBAN")
 parser.add_argument("payer", help="Транзитний IBAN платника")
+parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
+                    help="Каталог із підпапками attachments і work")
 args = parser.parse_args()
-root = Path('attachments')
-work = Path('work')
+base = args.root.resolve()
+root = base / "attachments"
+work = base / "work"
 def archive(name):
     return ZipFile(next(root.glob(f'*/{name}')))
 
@@ -27,7 +30,7 @@ with archive('Звіт 4-1.zip') as original:
 account = args.account
 days = []
 for tag in ('104947', '104526'):
-    content = next(work.glob(f'*{tag}.txt')).read_text()
+    content = next(work.glob(f'*{tag}.txt')).read_text(encoding="utf-8-sig")
     section = next(s for s in content.split('ВИПИСКА З РАХУНКА')[1:]
                    if re.search(r'^Рахунок:\s*' + account, s, re.M))
     rows = re.findall(r'^\s*[0-9]+\s+([0-9]+C)\s+(UA[0-9]{27})[^\f]*?\d{2}\.\d{2}\.\d{4}[ \t]+0,00\s{2,}([0-9]{1,3}(?: [0-9]{3})*,[0-9]{2})\s*$', section, re.M)
@@ -46,7 +49,7 @@ with archive('Звіт 2027.zip') as template:
     books = {}
     for title in ('Надходження СФ', 'Касові видатки СФ'):
         path = Path(f'Звіт 2027/Звіт 4-1/{title}/{title} (11).xlsx')
-        book = openpyxl.load_workbook(BytesIO(template.read(str(path))))
+        book = openpyxl.load_workbook(BytesIO(template.read(path.as_posix())))
         sh = book['1011080']
         row = 3 if title == 'Надходження СФ' else 4
         sh.cell(row, 1, datetime(2027, 11, 1))
@@ -66,7 +69,7 @@ with archive('Звіт 2027.zip') as template:
             assert total == expense
         books[path] = book
     annual = Path('Звіт 2027/Звіт 4-1/4-1 за 2027.xlsx')
-    book = openpyxl.load_workbook(BytesIO(template.read(str(annual))))
+    book = openpyxl.load_workbook(BytesIO(template.read(annual.as_posix())))
     assert book['1011080']['E24'].data_type != 'f'
     book['1011080']['E24'] = opening / 100
     books[annual] = book

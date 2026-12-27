@@ -1,7 +1,9 @@
 """Читання одного текстового PDF СДО. Потрібен pdftotext (Poppler)."""
 
 import csv
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -39,9 +41,20 @@ def payer_name(details, *, role="платника"):
     return ""
 
 
+def find_pdftotext():
+    directory = os.environ.get("TREASURY_POPPLER")
+    if directory:
+        exe = Path(directory) / "pdftotext.exe"
+        return str(exe) if exe.is_absolute() and exe.is_file() else None
+    return shutil.which("pdftotext")
+
+
 def pdf_text(path):
+    executable = find_pdftotext()
+    if not executable:
+        raise FileNotFoundError("Перевірте TREASURY_POPPLER або pdftotext у PATH.")
     result = subprocess.run(
-        ["pdftotext", "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
+        [executable, "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
         capture_output=True,
         check=True,
     )

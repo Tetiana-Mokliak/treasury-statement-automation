@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 from collections import defaultdict
 from datetime import datetime
@@ -8,7 +9,10 @@ from zipfile import ZipFile
 import openpyxl
 import xlrd
 
-root = Path.cwd()
+parser = argparse.ArgumentParser(description="Підготовка локальних тестових копій 2м")
+parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
+                    help="Каталог із підпапками attachments і work")
+root = parser.parse_args().root.resolve()
 work = root / 'work'
 mapping = dict(zip(
     '010116 110201 110202 110204 110205 110103 110502 3140'.split(),
@@ -33,7 +37,7 @@ accounts = openpyxl.load_workbook(accounts_path, read_only=True, data_only=True)
 by_iban = {row[0]: str(row[1]) for row in list(accounts['Рахунки'].values)[1:] if row[2] == 0}
 accounts.close()
 
-pdf = (work / 'sdo_sample.txt').read_text()
+pdf = (work / 'sdo_sample.txt').read_text(encoding="utf-8-sig")
 sections = re.split(r'ВИПИСКА З РАХУНКА', pdf)[1:]
 movements = defaultdict(dict)
 closing = {}

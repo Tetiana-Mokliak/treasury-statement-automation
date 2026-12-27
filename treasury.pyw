@@ -1,7 +1,6 @@
 """Налаштування джерел казначейських виписок у вікні Windows."""
 
 import os
-import shutil
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -45,14 +44,41 @@ class SourcesWindow:
         ttk.Label(panel, textvariable=self.accounts_text, wraplength=440).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(4, 16)
         )
+        self.paths = {}
+        for row, key in enumerate(("source", "results"), 5):
+            self.paths[key] = tk.StringVar()
+            ttk.Label(panel, textvariable=self.paths[key], wraplength=390).grid(
+                row=row, column=0, sticky="w", pady=6
+            )
+            ttk.Button(panel, text="Вибрати…", command=lambda k=key: self.choose_path(k)).grid(
+                row=row, column=1, sticky="e"
+            )
         self.import_button = ttk.Button(panel, text="Імпортувати виписки", command=self.import_statements)
-        self.import_button.grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.import_button.grid(row=7, column=0, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(panel, textvariable=self.status, wraplength=440).grid(
-            row=6, column=0, columnspan=2, sticky="w"
+            row=8, column=0, columnspan=2, sticky="w"
         )
         self.refresh()
 
+    def choose_path(self, key):
+        folder = filedialog.askdirectory(
+            parent=self.root, title=self.backend.SETTINGS_FIELDS[key], mustexist=True
+        )
+        if not folder:
+            return
+        try:
+            changes = {key: str(Path(folder).resolve())}
+            proposed = {**self.backend.load_settings(self.settings_file), **changes}
+            if proposed.get("results") and Path(proposed["results"]).is_dir():
+                self.backend.preview_directory(proposed)
+            self.save(**changes)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Папку не збережено", str(error), parent=self.root)
+
     def refresh(self):
+        for key, text in self.paths.items():
+            value = self.settings.get(key) or "не вибрано"
+            text.set(f"{self.backend.SETTINGS_FIELDS[key]} — {value}")
         self.statements_text.set(self.settings.get("statements") or "Папку ще не вибрано.")
         accounts = self.settings.get("accounts")
         if accounts and self.backend.valid_settings_path("accounts", Path(accounts)):
@@ -113,7 +139,7 @@ class SourcesWindow:
             accounts = settings.get("accounts")
             if not accounts or not self.backend.valid_settings_path("accounts", Path(accounts)):
                 raise ValueError("Натисніть «Підключити довідник…» та виберіть файл XLSX.")
-            if shutil.which("pdftotext") is None:
+            if self.backend.find_pdftotext() is None:
                 raise ValueError("Для читання PDF потрібен Poppler із командою pdftotext.")
             self.status.set("Читаємо виписки…")
             self.root.update_idletasks()
