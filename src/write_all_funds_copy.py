@@ -16,6 +16,8 @@ from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.comments import Comment
 
+from cash_rules import cash_kekv, is_restoration, normalized
+from prior_year_returns import RETURN
 from sdo_mvp import ZERO, date, money
 from write_general_funding_copy import add_general_row
 from write_special_cash_receipts_copy import add_cash_receipt
@@ -120,15 +122,24 @@ def write_single(sheet, day, title, column, kekv, amount, operation, description
             raise ValueError("Потрібен ненульовий КЕКВ.")
         if title == "Надходження" and amount > ZERO and operation.endswith("C"):
             prefix = "Фінансування"
-        elif title == "Касові видатки" and amount < ZERO and operation.endswith("C"):
-            prefix = "Відновлення касових видатків"
-        elif title in {"Касові видатки", "Касові видатки СФ"} and amount > ZERO and operation.endswith("D"):
-            prefix = "Касовий видаток"
+        elif title in {"Касові видатки", "Касові видатки СФ", "Касові видатки ІД"}:
+            if is_restoration(description):
+                raise ValueError("Відновлення не записуємо. Сформуйте новий перегляд.")
+            if amount < ZERO and operation.endswith("C"):
+                if not RETURN.search(normalized(description)) or cash_kekv(description, ()) != kekv:
+                    raise ValueError("Зміст повернення має підтверджувати КЕКВ і повернення коштів.")
+                prefix = "Повернення коштів"
+            elif amount > ZERO and operation.endswith("D"):
+                prefix = "Касовий видаток"
+            else:
+                raise ValueError("Напрям і знак операції не відповідають маршруту.")
         else:
             raise ValueError("Напрям і знак операції не відповідають маршруту.")
         marker = f"{prefix} · {operation}"
         reject_repeat(sheet, day, marker, marker, 4, 41)
-        total_label = "Разом за місяць" if title == "Касові видатки СФ" else "Разом"
+        if title == "Касові видатки ІД" and sheet["C1"].value != "Форма операції":
+            raise ValueError("Не знайдено колонку форми операції 4-2м.")
+        total_label = "Разом за місяць" if title in {"Касові видатки СФ", "Касові видатки ІД"} else "Разом"
         row = add_general_row(sheet, day, kekv, amount, description, total_label=total_label)
 
     cell = sheet.cell(row, 2)
@@ -224,7 +235,9 @@ def write_approved(preview, source, destination):
 
         for day, program, path, column, kekv, amount, operation, description in rows:
             title = path.parent.name
-            if (title == "Надходження ІД" and column == "D") or title == "Касові видатки ІД":
+            if (title == "Надходження ІД" and column == "D") or (
+                title == "Касові видатки ІД" and operation.endswith("C") and amount > ZERO
+            ):
                 natural[day, program, operation].append((path, column, kekv, amount, description))
                 continue
             try:

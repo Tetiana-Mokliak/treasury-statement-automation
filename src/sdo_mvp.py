@@ -25,6 +25,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from cash_rules import SKIPPED, cash_kekv, is_restoration
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 
@@ -143,7 +144,7 @@ def classify(fund, debit, credit, row):
     if kind == "financing" and fund == "0":
         return "Надходження", resolve_kekv(row), "", credit - debit
     if kind == "expense" and debit:
-        return "Касові видатки", resolve_kekv(row), "", debit
+        return "Касові видатки", cash_kekv(purpose, (row.get("kekv", ""),)), "", debit
     if credit and fund == "2":
         if kkd == "25010100" and (kind == "tuition" or not kind and "навчан" in purpose):
             return "Надходження", "", "C · Послуги за основною діяльністю", credit
@@ -187,6 +188,9 @@ def prepare(accounts, groups, incomplete):
         try:
             if fund not in FORMS or not re.fullmatch(r"[0-9]{7}", program):
                 raise ValueError("Фонд або КПКВ потребує перевірки; 4-3м поза MVP")
+            if is_restoration(row.get("purpose", "")):
+                register.append((account, day, operation, SKIPPED, "", source))
+                continue
             book, kekv, category, amount = classify(fund, debit, credit, row)
         except ValueError as error:
             register.append((account, day, operation, REVIEW, str(error), source))

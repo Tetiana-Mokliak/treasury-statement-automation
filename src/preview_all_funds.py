@@ -8,10 +8,11 @@ from collections import defaultdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
-from preview_general_expenses import ELECTRICITY_DISTRIBUTION, preview_expenses
+from cash_rules import PARENT_REFUND, SKIPPED
+from preview_general_expenses import preview_expenses
 from preview_general_funding import preview_funding
-from preview_general_restorations import preview_restorations
-from preview_special_receipts import preview_receipts
+from preview_general_restorations import cash_adjustment
+from preview_special_receipts import CERTIFICATE, preview_receipts
 from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import read_pdf
 from sdo_mvp import date, load_accounts, money
@@ -223,41 +224,71 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
             add(day, form, accounts[account][0][0], operation=operation,
                 status=REVIEW, reason=reason, account=account)
 
-    related = set()
-    general_versions = defaultdict(list)
-    for row in funds["0"]:
-        general_versions[date(row[0]), row[1], row[2]].append(row)
-    general = [
-        row for (day, _, operation), versions in general_versions.items()
-        if not all(is_prior_year_return(
-            day, operation, money(row[5]), money(row[6]), row[7], row[10][1], row[12]
-        ) for row in versions)
-        for row in versions
-    ]
-    restorations, restoration_issues = preview_restorations(
-        accounts, (row[:12] for row in general), include_description=True, related=related
-    )
-    for day, account, reference, _ in restoration_issues:
-        related.update(((day, account, reference + "D"), (day, account, reference + "C")))
-    add_issues("2м", restoration_issues)
-    for day, program, kekv, amount, book, operation, _, description in restorations:
-        add(day, "2м", program, book, kekv=kekv, amount=amount,
-            operation=operation, description=description)
+    # Відокремлюємо повернення до підсумовування кредитів і до запису видатків.
+    titles = {"0": "Касові видатки", "2": "Касові видатки СФ", "3": "Касові видатки ІД"}
+    for fund, title in titles.items():
+        groups = defaultdict(dict)
+        for row in funds[fund]:
+            key = date(row[0]), row[1], row[2]
+            groups[key][tuple(row[:8]) + tuple(row[9:])] = row
+        funds[fund] = []
+        for (day, account, operation), versions in groups.items():
+            program = accounts[account][0][0]
+            if fund == "0" and all(is_prior_year_return(
+                day, operation, money(r[5]), money(r[6]), r[7], r[10][1], r[12]
+            ) for r in versions.values()):
+                continue
+            # Не дозволяємо іншій версії дебету обійти перевірку через інший маршрут.
+            if len(versions) > 1 and any(money(r[5]) for r in versions.values()):
+                add(day, FORMS[fund], program, operation=operation, status=REVIEW,
+                    reason="Суперечливий повтор", account=account)
+                continue
+            adjustments = []
+            for r in versions.values():
+                # Власні надходження з транзиту й натуральні довідки мають свої правила.
+                transit = any(item[2] for item in accounts.get(r[9], []))
+                if (fund == "3" and CERTIFICATE.search(r[7])) or (
+                    fund == "2" and money(r[5]) and PARENT_REFUND.search(r[7])
+                ) or (
+                    transit and money(r[6]) and fund in {"2", "3"}
+                ):
+                    adjustments.append(None)
+                else:
+                    adjustments.append(cash_adjustment(r, program))
+            if not any(adjustments):
+                funds[fund].extend(versions.values())
+                continue
+            if len(versions) != 1:
+                add(day, FORMS[fund], program, operation=operation, status=REVIEW,
+                    reason="Суперечливий повтор", account=account)
+                continue
+            status, kekv, amount, description = adjustments[0]
+            if status == "Повернення коштів":
+                add(day, FORMS[fund], program, f"{title} ({day:%m}).xlsx", kekv=kekv,
+                    amount=amount, operation=operation, description=description, account=account)
+            else:
+                add(day, FORMS[fund], program, amount=amount, operation=operation,
+                    description=description, status=SKIPPED if status == SKIPPED else REVIEW,
+                    reason="" if status == SKIPPED else status, account=account)
 
-    ordinary = [row for row in general if (date(row[0]), row[1], row[2]) not in related]
+    def add_expenses(fund, source, excluded):
+        expenses = (r[:9] + [r[10], r[12]] for r in source
+                    if (date(r[0]), r[1], r[2]) not in excluded)
+        for result in preview_expenses(accounts, expenses, target_fund=fund, book_title=titles[fund]):
+            day, account, operation, program, kekv, amount, book, purpose, status, description = result
+            ready = status == "Касовий видаток"
+            add(day, FORMS[fund], program, book if ready else "", kekv=kekv, amount=amount or None,
+                operation=operation, description=description if ready else purpose,
+                status=READY if ready else REVIEW, reason="" if ready else status, account=account)
+            excluded.add((day, account, operation))
+
+    ordinary = funds["0"]
     funding, issues = preview_funding(accounts, (row[:9] + [row[10]] for row in ordinary))
     add_issues("2м", issues)
     for day, program, kekv, amount, book, operation in funding:
         add(day, "2м", program, book, kekv=kekv, amount=amount,
             operation=operation, description="Фінансування")
-    expense_rows = (row[:9] + [row[10], row[12]] for row in ordinary)
-    for day, account, operation, program, kekv, amount, book, purpose, status, description in preview_expenses(accounts, expense_rows):
-        if status == "Касовий видаток":
-            add(day, "2м", program, book, kekv=kekv, amount=amount,
-                operation=operation, description=description, account=account)
-        else:
-            add(day, "2м", program, book, kekv=kekv, amount=amount or None,
-                operation=operation, description=purpose, status=REVIEW, reason=status, account=account)
+    add_expenses("0", ordinary, set())
 
     included = set()
     totals, issues = tuition_preview(accounts, (row[:10] for row in funds["2"]), included=included)
@@ -285,22 +316,9 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
             add(day, "4-1м", program, amount=amount, operation=operation, description=purpose,
                 status=REVIEW, reason="Потрібно підтвердити первинного платника в транзиті", account=account)
         included.add(key)
-    special_expense_rows = (row[:9] + [row[10], row[12]] for row in funds["2"])
-    for day, account, operation, program, kekv, amount, book, purpose, status, description in preview_expenses(
-        accounts, special_expense_rows, target_fund="2", book_title="Касові видатки СФ"
-    ):
-        key = (day, account, operation)
-        if key in included:
-            continue
-        if status == "Касовий видаток":
-            add(day, "4-1м", program, book, kekv=kekv, amount=amount,
-                operation=operation, description=description, account=account)
-            included.add(key)
-        elif (ELECTRICITY_DISTRIBUTION.search(purpose)
-              or re.search(r"\bсплата\s+ПДВ\b", purpose, re.IGNORECASE)):
-            add(day, "4-1м", program, book, kekv=kekv, amount=amount or None,
-                operation=operation, description=purpose, status=REVIEW, reason=status, account=account)
-            included.add(key)
+    parent_keys = {(date(r[0]), r[1], r[2]) for r in funds["2"] if PARENT_REFUND.search(r[7])}
+    add_expenses("2", (r for r in funds["2"] if (date(r[0]), r[1], r[2]) not in parent_keys),
+                 included)
     for row in funds["2"]:
         day, account, operation = date(row[0]), row[1], row[2]
         key = (day, account, operation)
@@ -311,7 +329,7 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
         purpose = row[7]
         debit, credit = money(row[5]), money(row[6])
         if (operation.endswith("D") and debit > 0 and not credit
-                and re.search(r"\bповернення\b.*\bбатьківськ\w*\s+плат\w*", purpose, re.IGNORECASE)):
+                and PARENT_REFUND.search(purpose)):
             confirmation = confirmed_refunds.get(key)
             if confirmation is None:
                 reason = "Потрібно підтвердити початкову оплату й дату"
@@ -390,12 +408,22 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
         if (day, accounts[account][0][0], operation) in confirmed
     }
 
+    natural_keys = set()
+    certificate_docs = {(date(r[0]), r[1], r[3].strip()) for r in funds["3"]
+                        if r[3].strip() and CERTIFICATE.search(r[7])}
+    certificate_keys = {(date(r[0]), r[1], r[2]) for r in funds["3"]
+                        if (date(r[0]), r[1], r[3].strip()) in certificate_docs}
     for (day, account, operation), amount, purpose, linked, reason in natural_debit_statuses(
         accounts, funds["3"], natural_sources
     ):
+        key = (day, account, operation)
+        if not linked and amount is not None and not CERTIFICATE.search(purpose) and key not in certificate_keys:
+            continue
+        natural_keys.add(key)
         add(day, "4-2м", accounts[account][0][0], amount=amount, operation=operation,
             description=purpose, status="Враховано за натуральною довідкою" if linked else REVIEW,
             reason=reason, account=account)
+    add_expenses("3", funds["3"], natural_keys)
     return sorted(output, key=lambda item: (item[0], item[1], item[2], item[9], item[7]))
 
 

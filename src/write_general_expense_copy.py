@@ -5,6 +5,7 @@ import csv
 import re
 from pathlib import Path
 
+from cash_rules import cash_kekv, is_restoration
 from sdo_mvp import ZERO, date, money
 from write_general_funding_copy import write_copy
 
@@ -20,7 +21,8 @@ def read_expenses(path):
             amount, operation = money(row["Сума"]), row["Тип операції"]
             if day.year != 2027 or row["Можлива книга"] != f"Касові видатки ({day:%m}).xlsx":
                 raise ValueError("Дата «За» і назва місячної книги мають відповідати 2027 року.")
-            if (not re.fullmatch(r"[0-9]{7}", program) or kekv != "2111"
+            if (not re.fullmatch(r"[0-9]{7}", program) or is_restoration(row["Призначення"])
+                    or kekv != cash_kekv(row["Призначення"], ())
                     or amount <= ZERO or not re.fullmatch(r"\S+D", operation)):
                 raise ValueError(f"Некоректні дані касового видатку: {operation}")
             description = row["Зміст"].strip()

@@ -1,4 +1,4 @@
-"""Перегляд дебетових операцій 2м для підтвердження касових видатків."""
+"""Перегляд грошових дебетів для підтвердження касових видатків."""
 
 import argparse
 import csv
@@ -8,15 +8,10 @@ from collections import defaultdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
-from prior_year_returns import is_prior_year_return
+from cash_rules import PREFIX, SKIPPED, cash_kekv, is_restoration, normalized
+from prior_year_returns import RETURN, is_prior_year_return
 from read_sdo_pdf import read_pdf
-from sdo_mvp import ZERO, date, load_accounts, money, resolve_kekv
-
-
-ELECTRICITY_DISTRIBUTION = re.compile(
-    r"\bрозпод[іi]л\w*\s+(?:електричн\w*\s+енерг[іi]\w*|електроенерг[іi]\w*)\b",
-    re.IGNORECASE,
-)
+from sdo_mvp import ZERO, date, load_accounts, money
 
 
 def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касові видатки"):
@@ -46,16 +41,18 @@ def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касов�
             day, operation, debit, credit, purpose, codes, recipient
         ):
             continue
+        if is_restoration(purpose):
+            yield day, account, operation, program, "", debit, "", purpose, SKIPPED, ""
+            continue
         kekv = book = description = ""
         try:
             if credit or not operation.endswith("D") or debit <= ZERO:
                 raise ValueError("Суми та тип операції потребують перевірки")
             if not re.fullmatch(r"[0-9]{7}", program):
                 raise ValueError("КПКВ з довідника потребує перевірки")
-            explicit_codes = set(codes) - {"0000"}
-            if len(explicit_codes) > 1:
-                raise ValueError("Поля КЕКВ суперечать одне одному")
-            kekv = resolve_kekv({"purpose": purpose, "kekv": next(iter(explicit_codes), "")})
+            kekv = cash_kekv(purpose, codes)
+            if RETURN.search(normalized(purpose)):
+                raise ValueError("Перевірте напрям повернення коштів")
         except ValueError as error:
             reason = str(error)
         else:
@@ -65,27 +62,14 @@ def preview_expenses(accounts, rows, *, target_fund="0", book_title="Касов�
                 purpose,
                 re.IGNORECASE,
             )
-            vat = target_fund == "2" and kekv == "2800" and re.match(
-                r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*2800\s*[;,]\s*сплата\s+ПДВ\b",
-                purpose,
-                re.IGNORECASE,
-            )
             separately_reviewed = re.search(
                 r"\b(?:пдфо|єсв|військов\w*\s+зб[іо]р\w*|"
                 r"подат\w*\s+на\s+доходи\s+фізичн\w*\s+осіб|"
                 r"єдин\w*\s+(?:соціальн\w*\s+)?внес\w*)\b",
                 purpose.casefold().replace("i", "і").replace("ï", "ї"),
             )
-            ordinary_general_expense = target_fund == "0" and not separately_reviewed
-            electricity_distribution = (
-                target_fund == "2" and kekv == "2273"
-                and ELECTRICITY_DISTRIBUTION.search(purpose)
-            )
-            if payroll or vat or ordinary_general_expense or electricity_distribution:
-                payment = re.sub(
-                    r"^\s*(?:[0-9]{3}\s+)?[0-9]{7}\s*[;,]\s*[0-9]{4}\s*[;,]\s*",
-                    "", purpose,
-                ).strip()
+            if payroll or not separately_reviewed:
+                payment = PREFIX.sub("", purpose).strip()
                 if recipient and payment:
                     description = f"{payment} ({recipient})"
                     reason = "Касовий видаток"
