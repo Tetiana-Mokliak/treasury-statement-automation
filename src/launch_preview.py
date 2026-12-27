@@ -143,7 +143,7 @@ def create_preview(folder, accounts, output, *, confirmations=None):
     return book_path
 
 
-def export_approved_table(workbook_path, csv_path, *, batch=False):
+def export_approved_table(workbook_path, csv_path, *, batch=False, test_2026=False):
     workbook = load_workbook(workbook_path, read_only=True)
     try:
         rows = iter(workbook["Перегляд"].iter_rows())
@@ -151,6 +151,10 @@ def export_approved_table(workbook_path, csv_path, *, batch=False):
         if header.count("Погоджено") != 1:
             raise ValueError("У таблиці потрібна одна колонка «Погоджено».")
         approval_column = header.index("Погоджено")
+        if test_2026:
+            if header.count("Дата за") != 1:
+                raise ValueError("Для тесту потрібна одна колонка «Дата за».")
+            day_column = header.index("Дата за")
         if batch:
             if header.count("Статус") != 1:
                 raise ValueError("Для пакета потрібна одна колонка «Статус».")
@@ -171,16 +175,24 @@ def export_approved_table(workbook_path, csv_path, *, batch=False):
                     values[approval_column] = approval
                 if approval == "так" and any(cell.data_type == "f" for cell in row):
                     raise ValueError(f"Рядок {number}: рядок до запису містить формулу.")
+                if test_2026 and approval == "так":
+                    value = values[day_column]
+                    day = value.date() if isinstance(value, datetime) else date(str(value))
+                    if day.year != 2026:
+                        raise ValueError(f"Рядок {number}: тестовий режим приймає лише дати 2026 року.")
+                    values[day_column] = day.replace(year=2027).strftime("%d.%m.%Y")
                 writer.writerow(values)
     finally:
         workbook.close()
 
 
-def run_write(settings, *, full_cycle=False):
+def run_write(settings, *, full_cycle=False, test_2026=False):
     last_preview = settings.get("last_preview", "")
     if last_preview and not Path(last_preview).is_file():
         last_preview = ""
-    if full_cycle:
+    if test_2026:
+        table = ask_path("Шлях до погодженого контрольного XLSX")
+    elif full_cycle:
         if not last_preview:
             raise ValueError("Спочатку створіть таблицю перегляду через пункт 1.")
         table = last_preview
@@ -188,16 +200,26 @@ def run_write(settings, *, full_cycle=False):
         table = ask_path("Збережена таблиця «Перегляд виписок.xlsx»", last_preview)
     if not table:
         raise ValueError("Вкажіть шлях до таблиці перегляду.")
+    table = Path(table).resolve()
+    if test_2026:
+        print(f"Погоджений перегляд: {table}")
     with TemporaryDirectory(prefix="sdo-approved-") as temporary:
         approved_csv = Path(temporary) / "approved.csv"
-        export_approved_table(Path(table), approved_csv, batch=full_cycle)
+        export_approved_table(
+            table, approved_csv, batch=full_cycle and not test_2026, test_2026=test_2026
+        )
         approved = list(read_approved(approved_csv))
         count = len(approved)
         if not count:
-            print("Пакет порожній." if full_cycle else "Немає рядків із позначкою «так».")
+            print("Пакет порожній." if full_cycle and not test_2026 else "Немає рядків із позначкою «так».")
             return
 
-        if full_cycle:
+        if test_2026:
+            for day, program, book, column, kekv, amount, _, _ in approved:
+                print(f"{day:%d.%m.%Y} | КПКВ {program} | {book.name} | {kekv or column} | {amount:.2f} грн")
+            print(f"Рядків у пакеті: {count}. Разом: {sum(row[5] for row in approved):.2f} грн.")
+            source, results, folder, accounts_path = test_cycle_paths(settings, table)
+        elif full_cycle:
             source, results, folder, accounts_path = full_cycle_paths(settings, table)
         else:
             source = ask_path(SETTINGS_FIELDS["source"], settings.get("source", ""))
@@ -216,7 +238,17 @@ def run_write(settings, *, full_cycle=False):
         updated_folders = {row[2].parts[0] for row in approved}
         reports = [name for name, setup in REPORTS.items() if setup[0] in updated_folders]
         latest_date = max(row[0] for row in approved)
-        if full_cycle:
+        if test_2026:
+            cutoff = ask_cutoff(latest_date.replace(year=2026))
+            reconcile_test = input(
+                "База і всі операції до дати звірки підтверджені? Введіть «так» для звірки "
+                "або натисніть Enter для запису й перерахунку: "
+            ).strip().casefold() == "так"
+            confirmation = (
+                f"Записати тестові копії за 2027 рік і перерахувати? "
+                f"Фактична дата виписки {cutoff:%d.%m.%Y}. Введіть «так»: "
+            )
+        elif full_cycle:
             print(f"Рядків у пакеті до запису: {count}. Форми: {', '.join(reports)}.")
             cutoff = ask_cutoff(latest_date)
             confirmation = (
@@ -231,8 +263,11 @@ def run_write(settings, *, full_cycle=False):
             return
 
         if full_cycle:
-            reconciliation_data = read_reconciliation_inputs(folder, accounts_path, reports)
-            output = Path(mkdtemp(prefix=f"Запуск-{cutoff:%Y%m%d}-", dir=results))
+            reconcile_run = not test_2026 or reconcile_test
+            if reconcile_run:
+                reconciliation_data = read_reconciliation_inputs(folder, accounts_path, reports)
+            prefix = "Тест-" if test_2026 else "Запуск-"
+            output = Path(mkdtemp(prefix=f"{prefix}{cutoff:%Y%m%d}-", dir=results))
             destination = output / "Рознесення"
             print(f"Папка запуску: {output}")
         written = write_approved(approved_csv, source, destination)
@@ -257,9 +292,25 @@ def run_write(settings, *, full_cycle=False):
         print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
     if full_cycle:
-        save_reconciliation(output, reports, cutoff, *reconciliation_data, open_result=True)
+        if reconcile_run:
+            save_reconciliation(output, reports, cutoff, *reconciliation_data, open_result=True)
+        else:
+            print("Абсолютну звірку пропущено. Перевірте зміну залишку від тестових записів.")
     elif input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
         run_reconciliation(output, reports, latest_date, settings)
+
+
+def test_cycle_paths(settings, table):
+    source = ask_path("Окрема тестова копія папки «Звіт 2027»")
+    results = ask_path(SETTINGS_FIELDS["results"], settings.get("results", ""))
+    folder = ask_path(SETTINGS_FIELDS["statements"], settings.get("preview_statements", ""))
+    accounts = ask_path(SETTINGS_FIELDS["accounts"], settings.get("preview_accounts", ""))
+    return full_cycle_paths({
+        "source": source,
+        "results": results,
+        "preview_statements": folder,
+        "preview_accounts": accounts,
+    }, table)
 
 
 def full_cycle_paths(settings, table):
@@ -387,7 +438,13 @@ def main():
         if mode == "1":
             run_preview(settings, path)
         elif mode in {"2", "4"}:
-            run_write(settings, full_cycle=(mode == "4"))
+            test_2026 = False
+            if mode == "4":
+                choice = input("Enter — робочий запуск 2027, Т — тест виписок 2026: ").strip().casefold()
+                if choice not in {"", "т", "t"}:
+                    raise ValueError("Натисніть Enter для робочого запуску або введіть «Т» для тесту.")
+                test_2026 = bool(choice)
+            run_write(settings, full_cycle=(mode == "4"), test_2026=test_2026)
             input("Натисніть Enter, щоб закрити вікно.")
         elif mode == "3":
             configure_paths(path, settings)
