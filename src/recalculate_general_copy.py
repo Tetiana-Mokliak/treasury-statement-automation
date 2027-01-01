@@ -4,12 +4,15 @@ import argparse
 import csv
 import ntpath
 import re
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from shutil import copy2
-from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
+
+from result_paths import staging_directory
 
 FORM = "Звіт 2м"
 ANNUAL = Path("Форма 2м за 2027 рік.xlsx")
@@ -50,7 +53,7 @@ def calculation_order(annual=ANNUAL, estimate=ESTIMATE, branches=BRANCHES):
 def repair_copy_links(path, dependencies):
     """Відновити однозначно визначений зв’язок усередині копії XLSX."""
     expected = {item.name.casefold() for item in dependencies}
-    with TemporaryDirectory(dir=path.parent) as temp:
+    with staging_directory(path.parent) as temp:
         staged = Path(temp) / path.name
         with ZipFile(path) as archive:
             changes = {}
@@ -116,8 +119,11 @@ def prepare_copy(source, updated, destination, order, *, form=FORM, branches=BRA
     for relative, dependencies in order:
         target = destination / form / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        copy2(inputs[relative], target)
-        repair_copy_links(target, dependencies)
+        try:
+            copy2(inputs[relative], target)
+            repair_copy_links(target, dependencies)
+        except Exception as error:
+            raise RuntimeError(f"{relative} — підготовка копії. {error}") from error
 
 
 def rebind_links(book, directory, dependencies):
@@ -151,35 +157,81 @@ def read_balances(book, balance_cell="I8"):
     return balances
 
 
-def recalculate(source, updated, destination, *, report="2м"):
-    from win32com.client import DispatchEx
+@contextmanager
+def excel_session():
+    try:
+        from win32com.client import DispatchEx
+    except ImportError as error:
+        raise RuntimeError(
+            "Не вдалося завантажити pywin32. Перевірте залежності з requirements.txt."
+        ) from error
+    try:
+        excel = DispatchEx("Excel.Application")
+    except Exception as error:
+        code = getattr(error, "hresult", 0) or 0
+        hint = ("Windows не надала сеанс. Запустіть програму зі свого робочого столу."
+                if code & 0xFFFFFFFF == 0x80070520
+                else "Перевірте, чи відкривається настільний Excel у вашому сеансі Windows.")
+        raise RuntimeError(f"Не вдалося запустити Excel через COM. {hint} {error}") from error
+    try:
+        try:
+            excel.DisplayAlerts = False
+            excel.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+            version = excel.Version
+        except Exception as error:
+            raise RuntimeError(f"Не вдалося налаштувати Excel. {error}") from error
+        print(f"Excel {version} готовий до перерахунку.", flush=True)
+        yield excel
+    finally:
+        try:
+            excel.Quit()
+        except Exception as error:
+            print(f"Не вдалося закрити окремий сеанс Excel. {error}", flush=True)
 
+
+def wait_for_calculation(excel, timeout=120):
+    deadline = monotonic() + timeout
+    while excel.CalculationState != 0:  # xlDone
+        if monotonic() >= deadline:
+            raise TimeoutError(f"Excel не завершив обчислення за {timeout} с.")
+        sleep(0.2)
+
+
+def recalculate(source, updated, destination, *, report="2м", session=None):
     form, annual, estimate, branches, balance_cell = REPORTS[report]
     order = list(calculation_order(annual, estimate, branches))
     source, updated, destination = (path.resolve() for path in (source, updated, destination))
     if any(destination.is_relative_to(root) for root in (source, updated)):
         raise ValueError("Папка результату має бути поза папками вхідних книг.")
 
-    excel = DispatchEx("Excel.Application")
-    try:
-        excel.DisplayAlerts = False
-        excel.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+    with (excel_session() if session is None else nullcontext(session)) as excel:
         prepare_copy(source, updated, destination, order, form=form, branches=branches)
         directory = destination / form
-        for relative, dependencies in order:
-            book = excel.Workbooks.Open(str(directory / relative), UpdateLinks=0)
+        for index, (relative, dependencies) in enumerate(order, 1):
+            print(f"{report} [{index}/{len(order)}] {relative}", flush=True)
+            stage = "відкриття копії"
             try:
-                if book.ReadOnly:
-                    raise ValueError(f"{relative}: Excel відкрив копію лише для читання.")
-                rebind_links(book, directory, dependencies)
-                excel.CalculateFullRebuild()
-                if relative == annual:
-                    balances = read_balances(book, balance_cell)
-                book.Save()
-            finally:
-                book.Close(SaveChanges=False)
-    finally:
-        excel.Quit()
+                book = excel.Workbooks.Open(str(directory / relative), UpdateLinks=0)
+                try:
+                    if book.ReadOnly:
+                        raise ValueError("Excel відкрив копію лише для читання.")
+                    stage = "оновлення зв’язків"
+                    rebind_links(book, directory, dependencies)
+                    stage = "перерахунок"
+                    excel.CalculateFullRebuild()
+                    wait_for_calculation(excel)
+                    if relative == annual:
+                        stage = f"читання залишків у {balance_cell}"
+                        balances = read_balances(book, balance_cell)
+                    stage = "збереження"
+                    book.Save()
+                    if not book.Saved:
+                        raise RuntimeError("Excel не підтвердив збереження копії.")
+                    stage = "закриття"
+                finally:
+                    book.Close(SaveChanges=False)
+            except Exception as error:
+                raise RuntimeError(f"{report} — {relative} — {stage}. {error}") from error
 
     with (destination / f"Залишки {report}.csv").open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.writer(stream, delimiter=";")

@@ -5,11 +5,12 @@ import io
 import json
 import os
 import shutil
+from contextlib import ExitStack
 from datetime import datetime
 from hashlib import file_digest
 from pathlib import Path
 from subprocess import CalledProcessError
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 
 from openpyxl import Workbook, load_workbook
@@ -18,7 +19,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 from preview_all_funds import (
     READY, preview_all, read_folder, read_refund_confirmations, write_preview,
 )
-from recalculate_general_copy import REPORTS, recalculate
+from recalculate_general_copy import REPORTS, excel_session, recalculate
+from result_paths import result_directory
 from reconcile_general_balances import statement_records, write_reconciliation
 from read_sdo_pdf import find_pdftotext
 from sdo_mvp import date, load_accounts
@@ -188,6 +190,11 @@ def export_approved_table(workbook_path, csv_path, *, batch=False, test_2026=Fal
 
 
 def run_write(settings, *, full_cycle=False, test_2026=False):
+    with ExitStack() as stack:
+        _run_write(settings, stack, full_cycle, test_2026)
+
+
+def _run_write(settings, stack, full_cycle, test_2026):
     last_preview = settings.get("last_preview", "")
     if last_preview and not Path(last_preview).is_file():
         last_preview = ""
@@ -268,7 +275,8 @@ def run_write(settings, *, full_cycle=False, test_2026=False):
             if reconcile_run:
                 reconciliation_data = read_reconciliation_inputs(folder, accounts_path, reports)
             prefix = "Тест-" if test_2026 else "Запуск-"
-            output = Path(mkdtemp(prefix=f"{prefix}{cutoff:%Y%m%d}-", dir=results))
+            excel = stack.enter_context(excel_session())
+            output = result_directory(results, f"{prefix}{cutoff:%Y%m%d}-")
             destination = output / "Рознесення"
             print(f"Папка запуску: {output}")
         written = write_approved(approved_csv, source, destination)
@@ -280,18 +288,20 @@ def run_write(settings, *, full_cycle=False, test_2026=False):
         return
 
     if not full_cycle:
-        output = Path(mkdtemp(prefix="calc-", dir=destination.parent))
+        excel = stack.enter_context(excel_session())
+        output = result_directory(destination.parent, "calc-")
         print(f"Папка перерахунку: {output}")
     for report in reports:
         report_output = output / report
         try:
-            recalculate(source, destination, report_output, report=report)
+            recalculate(source, destination, report_output, report=report, session=excel)
         except Exception as error:
             raise RuntimeError(
                 f"Перерахунок форми {report} зупинено: {error}. Записані копії: {destination}"
             ) from error
         print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
+    stack.close()
     if full_cycle:
         if reconcile_run:
             save_reconciliation(output, reports, cutoff, *reconciliation_data, open_result=True)
@@ -402,7 +412,7 @@ def preview_directory(settings):
 def prepare_preview(folder, accounts, settings, settings_file, *, confirmations=None):
     results = preview_directory(settings)
     accounts = store_accounts(accounts, settings_file)
-    output = Path(mkdtemp(prefix="sdo-preview-", dir=results))
+    output = result_directory(results, "sdo-preview-")
     path = create_preview(folder, accounts, output, confirmations=confirmations)
     save_settings(settings_file, {
         **settings,

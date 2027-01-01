@@ -9,7 +9,6 @@ from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from posixpath import join, normpath
-from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import load_workbook
@@ -18,6 +17,7 @@ from openpyxl.comments import Comment
 
 from cash_rules import cash_kekv, is_restoration, normalized
 from prior_year_returns import RETURN
+from result_paths import staging_directory
 from sdo_mvp import ZERO, date, money
 from write_general_funding_copy import add_general_row
 from write_special_cash_receipts_copy import add_cash_receipt
@@ -265,7 +265,7 @@ def write_approved(preview, source, destination):
                             operation, total, allocations, income_path.name, expense_path.name,
                             income_description=description if named_receipt else None)
 
-        with TemporaryDirectory(dir=destination.parent) as temporary:
+        with staging_directory(destination.parent) as temporary:
             staged = Path(temporary) / "result"
             for path, book in books.items():
                 target = staged / path
