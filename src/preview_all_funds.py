@@ -130,7 +130,17 @@ def transit_purpose(purpose):
     return re.sub(r"\s*([;,.])\s*", r"\1", text)
 
 
-def transit_payer(row, transit_rows, accounts):
+def natural_transit_purpose(purpose):
+    text = transit_purpose(purpose)
+    if not CERTIFICATE.search(text):
+        return text
+    return re.sub(
+        r"^зарахування власних надходжень в натуральній формі \(довідки\)(?=;)",
+        "", text,
+    )
+
+
+def transit_payer(row, transit_rows, accounts, *, natural=False):
     day, account, operation, document = row[:4]
     transit = row[9]
     program, fund, _ = accounts[account][0]
@@ -139,14 +149,15 @@ def transit_payer(row, transit_rows, accounts):
             or not route[0][2] or not document):
         return ""
 
-    purpose = transit_purpose(row[7])
+    normalize = natural_transit_purpose if natural else transit_purpose
+    purpose = normalize(row[7])
     if not purpose:
         return ""
     amount = money(row[6])
     candidates, transfers = set(), set()
     for other in transit_rows.get((date(day), transit), ()):
         signature = (other[2], other[3], money(other[5]), money(other[6]),
-                     transit_purpose(other[7]), other[9], other[11])
+                     normalize(other[7]), other[9], other[11])
         if other[2] == operation[:-1] + "D":
             transfers.add(signature)
         elif (other[2].endswith("C") and other[3] == document
@@ -389,7 +400,9 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
     for day, program, book, column, amount, operation in receipts:
         key = day, program, operation
         candidates = receipt_candidates[key]
-        payer = transit_payer(candidates[0], transit_rows, accounts) if len(candidates) == 1 else ""
+        payer = ""
+        if len(candidates) == 1:
+            payer = transit_payer(candidates[0], transit_rows, accounts, natural=column == "D")
         label = "Натуральне надходження" if column == "D" else "Грошове надходження"
         if payer:
             confirmed.add(key)
