@@ -4,6 +4,7 @@ import csv
 import os
 import tkinter as tk
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -258,8 +259,17 @@ class CycleWindow:
             def progress(index, total, message):
                 self.queue.put(("progress", (index, total, message)))
 
+            def confirm_accounts(alerts):
+                for line in alerts:
+                    if not ask(line + "\n\nЗвірка цього рахунку неповна. "
+                               "Для виправлення вибери «Ні», онови довідник і сформуй новий перегляд.\n"
+                               "Продовжити щоденне оновлення попри це попередження?"):
+                        return False
+                return True
+
             if daily:
-                out = daily_cycle(api.execute_cycle, approved, paths, reports, cutoff,
+                execute = partial(api.execute_cycle, confirm_accounts=confirm_accounts)
+                out = daily_cycle(execute, approved, paths, reports, cutoff,
                                   confirm=confirm, decide=decide, progress=progress, notify=notify)
                 if out:
                     self.queue.put(("output", out))

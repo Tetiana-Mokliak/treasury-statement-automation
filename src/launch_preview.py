@@ -23,7 +23,7 @@ from preview_all_funds import (
 from recalculate_general_copy import REPORTS, excel_session, recalculate
 from result_paths import result_directory
 from reconcile_general_balances import (
-    CHECK_HEADER, check_statements, continuity_issues, statement_records, write_reconciliation,
+    CHECK_HEADER, continuity_issues, statement_records, write_reconciliation,
 )
 from read_sdo_pdf import find_pdftotext
 from sdo_mvp import date, load_accounts
@@ -125,6 +125,56 @@ def save_settings(path, settings):
         staged.replace(path)
 
 
+def account_alerts(accounts, history, operations, cutoff=None):
+    groups = defaultdict(list)
+    for account, days in history.items():
+        if len(accounts.get(account, ())) != 1 and any(not cutoff or d <= cutoff for d in days):
+            groups[account] = []
+    for (day, account, _), versions in operations.items():
+        if (not cutoff or day <= cutoff) and len(accounts.get(account, ())) != 1:
+            groups[account].append({v[:2] for v in versions})
+    for account, entries in sorted(groups.items()):
+        reason = "Дубль у довіднику" if accounts.get(account) else "Невідомий власний рахунок"
+        if any(len(v) != 1 for v in entries):
+            totals = "Суперечливі суми у виписках, перевір PDF"
+        else:
+            amounts = [next(iter(v)) for v in entries]
+            income = sum(c for d, c in amounts)
+            expense = sum(d for d, c in amounts)
+            totals = f"Надходження {income:.2f} грн, видатки {expense:.2f} грн".replace(".", ",")
+        yield reason, account, len(entries), totals
+
+
+def alert_text(alert):
+    reason, account, count, totals = alert
+    return f"{reason} · {account} · операцій {count} · {totals}"
+
+
+def check_program_sheets(source, rows, *, annual=True):
+    annual_paths = {item[0]: item[1] for item in REPORTS.values()}
+    required = defaultdict(set)
+    for _, program, path, *_ in rows:
+        required[path].add(program)
+        if annual:
+            folder = path.parts[0]
+            required[Path(folder) / annual_paths[folder]].add(program)
+    missing = []
+    for path, programs in required.items():
+        if not (source / path).is_file():
+            missing.append(f"{path} — немає книги для КПКВ {', '.join(sorted(programs))}")
+            continue
+        book = load_workbook(source / path, read_only=True, keep_links=False)
+        try:
+            absent = programs.difference(sheet.title for sheet in book.worksheets)
+            if absent:
+                missing.append(f"{path} — немає аркушів КПКВ {', '.join(sorted(absent))}")
+        finally:
+            book.close()
+    if missing:
+        raise ValueError("Запис не розпочато. Перевір комплект " + str(source) + "\n" +
+                         "\n".join(missing))
+
+
 def create_preview(folder, accounts, output, *, confirmations=None):
     mapping = load_accounts(accounts)
     rows = preview_all(mapping, read_folder(folder),
@@ -144,7 +194,20 @@ def create_preview(folder, accounts, output, *, confirmations=None):
     sheet.freeze_panes = "B2"
     sheet.auto_filter.ref = sheet.dimensions
     sheet.column_dimensions["A"].width = 15
-    problems = check_statements(folder, mapping)
+    history = defaultdict(lambda: defaultdict(set))
+    _, operations = statement_records(folder, history=history)
+    alerts = list(account_alerts(mapping, history, operations))
+    if alerts:
+        warning = workbook.create_sheet("Перевірити рахунки")
+        warning.sheet_properties.tabColor = "FF6600"
+        warning.append(["Причина", "Власний IBAN", "Операцій", "Обороти за виписками"])
+        for alert in alerts:
+            warning.append(alert)
+            print(alert_text(alert))
+        for key, width in zip("ABCD", (33, 36, 14, 80)):
+            warning.column_dimensions[key].width = width
+        warning.freeze_panes = "A2"
+    problems = list(continuity_issues(history, mapping))
     if problems:
         control = workbook.create_sheet("Контроль виписок")
         control.append(CHECK_HEADER)
@@ -298,6 +361,7 @@ def _run_write(settings, stack, full_cycle, test_2026):
                 test=test_2026, reconcile=not test_2026 or reconcile_test,
                 confirm=proceed, progress=None, open_result=True,
             )
+        check_program_sheets(source, approved, annual=False)
         written = write_approved(approved_csv, source, destination)
         print(f"Записано рядків: {written}")
         print(f"Копії книг: {destination}")
@@ -326,15 +390,34 @@ def _run_write(settings, stack, full_cycle, test_2026):
 
 
 def execute_cycle(approved_csv, paths, reports, cutoff, *, test, reconcile,
-                  confirm, progress, notify=print, open_result=False, on_output=None):
+                  confirm, progress, notify=print, open_result=False, on_output=None,
+                  confirm_accounts=None):
     """Повний цикл для пункту 4 і вікна Windows."""
     source, results, folder, accounts_path = paths
     notify("Перевіряємо послідовність виписок…")
     history = defaultdict(lambda: defaultdict(set))
     accounts = load_accounts(accounts_path)
     balances, operations = statement_records(
-        folder, include_operations=reconcile and "2м" in reports, history=history
+        folder, include_operations=True, history=history
     )
+    warnings = list(account_alerts(accounts, history, operations, cutoff))
+    alerts = [alert_text(a) for a in warnings]
+    if confirm_accounts is not None:
+        with approved_csv.open(encoding="utf-8-sig", newline="") as stream:
+            unresolved = {
+                row.get("Власний IBAN") or "IBAN не вказано"
+                for row in csv.DictReader(stream, delimiter=";")
+                if row.get("Причина") == "Власний IBAN потребує перевірки"
+                and date(row["Дата за"]) <= cutoff
+            }
+        for iban in sorted(unresolved.difference(a[1] for a in warnings)):
+            alerts.append(f"{iban} · у вибраному перегляді рахунок залишився на ручній перевірці.")
+    for line in alerts:
+        notify(line)
+    if alerts and confirm_accounts is not None and not confirm_accounts(alerts):
+        notify("Оновлення скасовано. Перевір довідник і сформуй новий перегляд.")
+        return None
+    check_program_sheets(source, read_approved(approved_csv))
     issues = list(continuity_issues(history, accounts, cutoff))
     for row in issues:
         change = f" ({row[7]:+.2f} грн)" if row[7] is not None else ""
