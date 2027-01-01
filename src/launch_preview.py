@@ -555,4 +555,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from console_display import prepare_console
+
+    prepare_console()
     raise SystemExit(main())

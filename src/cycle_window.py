@@ -11,6 +11,8 @@ from threading import Event, Thread
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from daily_books import CURRENT, daily_cycle
+
 
 class CycleWindow:
     def __init__(self, parent, backend):
@@ -27,6 +29,7 @@ class CycleWindow:
         self.output = None
         self.test = tk.BooleanVar(value=False)
         self.compare = tk.BooleanVar(value=True)
+        self.daily = tk.BooleanVar(value=False)
         self.cutoff = tk.StringVar()
         self.fields = {}
         form = self.form = ttk.Frame(win, padding=(16, 10))
@@ -60,6 +63,10 @@ class CycleWindow:
         ttk.Label(line, text=" ДД.ММ.РРРР   ").pack(side="left")
         self.check = ttk.Checkbutton(line, text="Звірити залишки", variable=self.compare)
         self.check.pack(side="left")
+        self.daily_box = ttk.Checkbutton(
+            form, text="Щоденний режим · продовжувати комплект «Актуальні 2027»",
+            variable=self.daily)
+        self.daily_box.grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self.change_mode()
         self.bar = ttk.Progressbar(win)
         self.bar.grid(row=1, column=0, sticky="ew", padx=16)
@@ -87,6 +94,9 @@ class CycleWindow:
             "Виберіть тестові книги й XLSX. Записуються лише рядки «так». Дата звірки — 2026 рік."
             if test else "2027 рік. Записуються всі рядки «До рознесення», крім позначених «Виключити»."
         ))
+        if test:
+            self.daily.set(False)
+        self.daily_box.state(["disabled" if test else "!disabled"])
         self.check.state(["!disabled" if test else "disabled"])
         if hasattr(self, "last_mode") and self.last_mode != test:
             for key in ("table", "source"):
@@ -120,6 +130,9 @@ class CycleWindow:
         if not all(values.values()):
             messagebox.showwarning("Неповні дані", "Виберіть усі файли й папки.", parent=self.window)
             return
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
         self.running = True
         self.output = None
         self.bar.configure(value=0)
@@ -128,7 +141,7 @@ class CycleWindow:
         self.window.geometry(f"{self.window.winfo_width()}x{self.window.winfo_height()}")
         self.form.grid_remove()
         self.note("Перевіряємо таблицю та джерела…")
-        args = values, self.cutoff.get().strip(), self.test.get(), self.compare.get()
+        args = values, self.cutoff.get().strip(), self.test.get(), self.compare.get(), self.daily.get()
         Thread(target=self.worker, args=args).start()
         self.window.after(80, self.poll)
 
@@ -164,13 +177,13 @@ class CycleWindow:
         except Empty:
             self.window.after(80, self.poll)
 
-    def worker(self, values, raw_date, test, compare):
+    def worker(self, values, raw_date, test, compare, daily):
         error = None
         try:
             import pythoncom
             pythoncom.CoInitialize()
             try:
-                self.process(values, raw_date, test, compare)
+                self.process(values, raw_date, test, compare, daily)
             finally:
                 pythoncom.CoUninitialize()
         except Exception as exc:
@@ -178,8 +191,10 @@ class CycleWindow:
         finally:
             self.queue.put(("done", error))
 
-    def process(self, values, raw_date, test, compare):
+    def process(self, values, raw_date, test, compare, daily):
         api = self.backend
+        if daily and (test or not compare):
+            raise ValueError("Щоденний режим потребує робочої звірки 2027 року.")
         table = Path(values["table"]).resolve()
         if not table.is_file() or table.suffix.lower() != ".xlsx":
             raise ValueError("Виберіть збережений перегляд XLSX.")
@@ -210,6 +225,12 @@ class CycleWindow:
             summary = ", ".join(f"{r} — {counts[api.REPORTS[r][0]]}" for r in reports)
             notify(f"Рядків до запису — {len(rows)}. {summary}")
 
+            def ask(prompt):
+                done, answer = Event(), []
+                self.queue.put(("confirm", (prompt, done, answer)))
+                done.wait()
+                return bool(answer and answer[0])
+
             def confirm(issues):
                 warning = ""
                 if issues:
@@ -218,22 +239,35 @@ class CycleWindow:
                         "Усі готові рядки, крім «Виключити», включно з порожніми позначками.")
                 action = ("Звірити за наявними PDF. Перевірте повноту бази та операцій."
                           if compare else "Без абсолютної звірки.")
+                current = paths[1] / CURRENT
+                actual = current if daily and current.exists() else paths[0]
+                mode = f"Щоденне оновлення — {current}\n" if daily else "Окремі копії\n"
                 prompt = (f"{'Тест 2026 → 2027' if test else 'Робочий запис 2027'} · {cutoff:%d.%m.%Y}\n"
-                          f"{table}\nКниги — {paths[0]}\nРезультати — {paths[1]}\n"
+                          f"{mode}{table}\nКниги — {actual}\nРезультати — {paths[1]}\n"
                           f"PDF — {paths[2]}\nДовідник — {paths[3]}\n\n"
                           f"{rule}\n{summary}. Ручна перевірка — {len(review)}.\n{warning}{action}\n"
-                          f"Записати {len(rows)} рядків у копії та перерахувати?")
-                done, answer = Event(), []
-                self.queue.put(("confirm", (prompt, done, answer)))
-                done.wait()
-                return bool(answer and answer[0])
+                          f"Рядків до запису — {len(rows)}. Записати й перерахувати?")
+                return ask(prompt)
+
+            def decide(warnings):
+                details = sorted(warnings, key=lambda line: "Немає даних" in line)
+                return ask("Увага! Не всі залишки підтверджено.\n" +
+                           "\n".join(details[:6]) + f"\nУсього попереджень — {len(details)}.\n"
+                           "Оновити робочий комплект попри попередження?")
 
             def progress(index, total, message):
                 self.queue.put(("progress", (index, total, message)))
 
-            out = api.execute_cycle(approved, paths, reports, cutoff, test=test,
-                                    reconcile=compare, confirm=confirm, progress=progress,
-                                    notify=notify, on_output=lambda path: self.queue.put(("output", path)))
+            if daily:
+                out = daily_cycle(api.execute_cycle, approved, paths, reports, cutoff,
+                                  confirm=confirm, decide=decide, progress=progress, notify=notify)
+                if out:
+                    self.queue.put(("output", out))
+            else:
+                out = api.execute_cycle(
+                    approved, paths, reports, cutoff, test=test, reconcile=compare,
+                    confirm=confirm, progress=progress, notify=notify,
+                    on_output=lambda path: self.queue.put(("output", path)))
         if out and compare:
             for report in reports:
                 with (out / report / f"Звірка {report}.csv").open(

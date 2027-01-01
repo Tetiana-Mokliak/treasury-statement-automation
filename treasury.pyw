@@ -19,7 +19,10 @@ class SourcesWindow:
         self.settings = backend.load_settings(self.settings_file)
 
         root.title("Казначейські виписки")
-        root.minsize(500, 270)
+        root.minsize(650, 370)
+        style = ttk.Style(root)
+        style.configure("TButton", padding=(10, 6))
+        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(0, weight=1)
@@ -27,7 +30,7 @@ class SourcesWindow:
         self.statements_text = tk.StringVar()
         self.accounts_text = tk.StringVar()
         self.status = tk.StringVar()
-        ttk.Label(panel, text="Джерела виписок", font=("Segoe UI", 17, "bold")).grid(
+        ttk.Label(panel, text="Казначейські виписки", font=("Segoe UI", 17, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 18)
         )
         ttk.Label(panel, text="Папка з виписками PDF").grid(row=1, column=0, sticky="w")
@@ -53,15 +56,34 @@ class SourcesWindow:
             ttk.Button(panel, text="Вибрати…", command=lambda k=key: self.choose_path(k)).grid(
                 row=row, column=1, sticky="e"
             )
-        self.import_button = ttk.Button(panel, text="Імпортувати виписки", command=self.import_statements)
+        self.import_button = ttk.Button(panel, text="1. Імпортувати й переглянути", command=self.import_statements)
         self.import_button.grid(row=7, column=0, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(panel, textvariable=self.status, wraplength=440).grid(
             row=8, column=0, columnspan=2, sticky="w"
         )
-        self.cycle_button = ttk.Button(panel, text="4. Записати, перерахувати й звірити…",
+        self.cycle_button = ttk.Button(panel, text="4. Записати, перерахувати й звірити…", style="Accent.TButton",
                                        command=self.open_cycle)
         self.cycle_button.grid(row=7, column=1, sticky="e", pady=(0, 8))
+        ttk.Button(panel, text="Відкрити останній перегляд", command=self.open_preview).grid(
+            row=9, column=0, sticky="w", pady=(8, 0))
+        ttk.Button(panel, text="Відкрити актуальні книги", command=self.open_daily).grid(
+            row=9, column=1, sticky="e", pady=(8, 0))
         self.refresh()
+
+    def open_preview(self):
+        path = Path(self.settings.get("last_preview", ""))
+        if path.is_file() and path.suffix.lower() == ".xlsx":
+            os.startfile(path)
+        else:
+            self.status.set("Спочатку створіть перегляд виписок.")
+
+    def open_daily(self):
+        from daily_books import CURRENT
+        folder = self.settings.get("results")
+        if folder and (Path(folder) / CURRENT).is_dir():
+            os.startfile(Path(folder) / CURRENT)
+        else:
+            self.status.set("У вибраній папці ще немає щоденного комплекту.")
 
     def open_cycle(self):
         from cycle_window import CycleWindow
@@ -159,6 +181,7 @@ class SourcesWindow:
             return
         finally:
             self.import_button.state(["!disabled"])
+        self.settings = self.backend.load_settings(self.settings_file)
         self.status.set(f"Перегляд збережено: {path}")
         try:
             os.startfile(path)
@@ -183,4 +206,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from console_display import prepare_console
+
+    prepare_console()
     main()

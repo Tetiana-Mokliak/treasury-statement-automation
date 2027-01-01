@@ -46,6 +46,9 @@ def find_pdftotext():
     if directory:
         exe = Path(directory) / "pdftotext.exe"
         return str(exe) if exe.is_absolute() and exe.is_file() else None
+    local = Path(__file__).resolve().parents[1] / "poppler" / "Library" / "bin" / "pdftotext.exe"
+    if local.is_file():
+        return str(local)
     return shutil.which("pdftotext")
 
 
@@ -55,6 +58,7 @@ def pdf_text(path):
         raise FileNotFoundError("Перевірте TREASURY_POPPLER або pdftotext у PATH.")
     result = subprocess.run(
         [executable, "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         capture_output=True,
         check=True,
     )
