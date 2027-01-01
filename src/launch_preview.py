@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+from collections import defaultdict
 from contextlib import ExitStack
 from datetime import datetime
 from hashlib import file_digest
@@ -21,7 +22,9 @@ from preview_all_funds import (
 )
 from recalculate_general_copy import REPORTS, excel_session, recalculate
 from result_paths import result_directory
-from reconcile_general_balances import statement_records, write_reconciliation
+from reconcile_general_balances import (
+    CHECK_HEADER, check_statements, continuity_issues, statement_records, write_reconciliation,
+)
 from read_sdo_pdf import find_pdftotext
 from sdo_mvp import date, load_accounts
 from write_all_funds_copy import read_approved, write_approved
@@ -123,7 +126,8 @@ def save_settings(path, settings):
 
 
 def create_preview(folder, accounts, output, *, confirmations=None):
-    rows = preview_all(load_accounts(accounts), read_folder(folder),
+    mapping = load_accounts(accounts)
+    rows = preview_all(mapping, read_folder(folder),
                        confirmed_refunds=confirmations)
     buffer = io.StringIO(newline="")
     write_preview(rows, buffer)
@@ -140,6 +144,19 @@ def create_preview(folder, accounts, output, *, confirmations=None):
     sheet.freeze_panes = "B2"
     sheet.auto_filter.ref = sheet.dimensions
     sheet.column_dimensions["A"].width = 15
+    problems = check_statements(folder, mapping)
+    if problems:
+        control = workbook.create_sheet("Контроль виписок")
+        control.append(CHECK_HEADER)
+        for warning in problems:
+            control.append(warning)
+        control.freeze_panes = "C2"
+        control.auto_filter.ref = control.dimensions
+        for key in "ABCDEFGH":
+            control.column_dimensions[key].width = 23
+        control.column_dimensions["B"].width = 42
+        control.column_dimensions["I"].width = 96
+        print(f"Перевірте аркуш «Контроль виписок». Попереджень — {len(problems)}")
     book_path = output / "Перегляд виписок.xlsx"
     workbook.save(book_path)
     workbook.close()
@@ -271,14 +288,16 @@ def _run_write(settings, stack, full_cycle, test_2026):
             return
 
         if full_cycle:
-            reconcile_run = not test_2026 or reconcile_test
-            if reconcile_run:
-                reconciliation_data = read_reconciliation_inputs(folder, accounts_path, reports)
-            prefix = "Тест-" if test_2026 else "Запуск-"
-            excel = stack.enter_context(excel_session())
-            output = result_directory(results, f"{prefix}{cutoff:%Y%m%d}-")
-            destination = output / "Рознесення"
-            print(f"Папка запуску: {output}")
+            def proceed(issues):
+                return not issues or input(
+                    "Є попередження щодо виписок. Продовжити з наявними даними? Введіть «так»: "
+                ).strip().casefold() == "так"
+
+            return execute_cycle(
+                approved_csv, (source, results, folder, accounts_path), reports, cutoff,
+                test=test_2026, reconcile=not test_2026 or reconcile_test,
+                confirm=proceed, progress=None, open_result=True,
+            )
         written = write_approved(approved_csv, source, destination)
         print(f"Записано рядків: {written}")
         print(f"Копії книг: {destination}")
@@ -302,13 +321,62 @@ def _run_write(settings, stack, full_cycle, test_2026):
         print(f"Залишки {report}: {report_output / f'Залишки {report}.csv'}")
 
     stack.close()
-    if full_cycle:
-        if reconcile_run:
-            save_reconciliation(output, reports, cutoff, *reconciliation_data, open_result=True)
-        else:
-            print("Абсолютну звірку пропущено. Перевірте зміну залишку від тестових записів.")
-    elif input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
+    if input("Звірити залишки з виписками? Введіть «так»: ").strip().casefold() == "так":
         run_reconciliation(output, reports, latest_date, settings)
+
+
+def execute_cycle(approved_csv, paths, reports, cutoff, *, test, reconcile,
+                  confirm, progress, notify=print, open_result=False, on_output=None):
+    """Повний цикл для пункту 4 і вікна Windows."""
+    source, results, folder, accounts_path = paths
+    notify("Перевіряємо послідовність виписок…")
+    history = defaultdict(lambda: defaultdict(set))
+    accounts = load_accounts(accounts_path)
+    balances, operations = statement_records(
+        folder, include_operations=reconcile and "2м" in reports, history=history
+    )
+    issues = list(continuity_issues(history, accounts, cutoff))
+    for row in issues:
+        change = f" ({row[7]:+.2f} грн)" if row[7] is not None else ""
+        notify(f"КПКВ {row[0]} · {row[1]} · {row[2]} · {row[-1]}{change}")
+    if not confirm(issues):
+        notify("Запис скасовано.")
+        return None
+
+    notify("Підключаємо Excel…")
+    with excel_session() as excel:
+        prefix = "Тест-" if test else "Запуск-"
+        output = result_directory(results, f"{prefix}{cutoff:%Y%m%d}-")
+        if on_output:
+            on_output(output)
+        notify(f"Папка запуску — {output}")
+        destination = output / "Рознесення"
+        try:
+            if issues:
+                with (output / "Контроль виписок.csv").open(
+                    "x", encoding="utf-8-sig", newline=""
+                ) as stream:
+                    writer = csv.writer(stream, delimiter=";")
+                    writer.writerow(CHECK_HEADER)
+                    writer.writerows(issues)
+            written = write_approved(approved_csv, source, destination)
+            notify(f"Записано рядків — {written}")
+            for report in reports:
+                notify(f"Готуємо копії {report}…")
+                recalculate(source, destination, output / report, report=report,
+                            session=excel, progress=progress)
+        except Exception as error:
+            raise RuntimeError(f"{error}\nПапка запуску — {output}") from error
+    if reconcile:
+        notify("Звіряємо залишки…")
+        try:
+            save_reconciliation(output, reports, cutoff, accounts, balances, operations,
+                                open_result=open_result)
+        except Exception as error:
+            raise RuntimeError(f"Звірку зупинено. {error}\nКниги збережено у {output}") from error
+    else:
+        notify("Абсолютну звірку пропущено. Перевірте зміну залишку від тестових записів.")
+    return output
 
 
 def test_cycle_paths(settings, table):

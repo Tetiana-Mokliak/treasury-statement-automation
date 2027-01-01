@@ -58,7 +58,14 @@ class SourcesWindow:
         ttk.Label(panel, textvariable=self.status, wraplength=440).grid(
             row=8, column=0, columnspan=2, sticky="w"
         )
+        self.cycle_button = ttk.Button(panel, text="4. Записати, перерахувати й звірити…",
+                                       command=self.open_cycle)
+        self.cycle_button.grid(row=7, column=1, sticky="e", pady=(0, 8))
         self.refresh()
+
+    def open_cycle(self):
+        from cycle_window import CycleWindow
+        CycleWindow(self.root, self.backend)
 
     def choose_path(self, key):
         folder = filedialog.askdirectory(

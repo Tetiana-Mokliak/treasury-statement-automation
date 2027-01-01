@@ -17,19 +17,71 @@ REPORTS = {
     "4-2м": ("3", "O23"),
 }
 
-CLOSING = re.compile(rf"(?m)^Вихідний залишок:[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]*$")
-PREVIOUS = re.compile(rf"(?m)^Дата попереднього руху:[ \t]+({DATE})\b")
+CLOSING = re.compile(rf"(?m)^[ \t]*Вихідний залишок:[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]*$")
+PREVIOUS = re.compile(rf"(?m)^[ \t]*Дата попереднього руху:[ \t]+({DATE})\b")
 BALANCE_0000 = re.compile(
     rf"(?m)^[ \t]*0000[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]+"
     rf"({MONEY})[ \t]+({MONEY})[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]*$"
 )
 
 
+OPENING = re.compile(rf"(?m)^[ \t]*Вхідний залишок:[ \t]+({MONEY})(?:[ \t]+(Кр|Дб))?[ \t]*$")
+CHECK_HEADER = ("КПКВ", "Рахунок", "За", "Попередній рух", "Остання виписка",
+                "Вихідний раніше", "Вхідний зараз", "Зміна між виписками", "Що перевірити")
+
+
 def signed_balance(value, side):
     return -money(value) if side == "Дб" else money(value)
 
 
-def statement_records(folder, *, include_operations=True):
+def continuity_issues(history, accounts, cutoff=None):
+    """Порівнювати лише сусідні наявні виписки одного рахунку."""
+    for account, days in sorted(history.items()):
+        programs = sorted({str(item[0]) for item in accounts.get(account, ())})
+        routes = accounts.get(account, ())
+        label = "…" + account[-6:]
+        if len(routes) == 1:
+            _, fund, code = routes[0]
+            if fund in {"0", "2", "3"}:
+                label += f" · транзит ККД {code}" if code else " · основний"
+        last = closing = None
+        for day, versions in sorted(days.items()):
+            if cutoff and day > cutoff:
+                break
+            problems = []
+            previous = opening = end = None
+            if len(versions) != 1:
+                problems.append("Суперечливі виписки за одну дату")
+            else:
+                previous, opening, end = next(iter(versions))
+                if previous and previous >= day:
+                    problems.append("Некоректна дата попереднього руху")
+                elif last and previous and last < previous:
+                    problems.append(f"Немає виписки за {previous:%d.%m.%Y}")
+                elif last and previous and previous < last:
+                    problems.append("Дата попереднього руху раніша за останню виписку")
+                if last and (opening is None or closing is None):
+                    problems.append("Бракує залишку для порівняння")
+                if end is None:
+                    problems.append("Не прочитано вихідний залишок")
+            change = opening - closing if opening is not None and closing is not None else None
+            if change:
+                problems.append("Вхідний залишок не збігається з попереднім вихідним")
+            if problems:
+                yield (", ".join(programs) or "Невідомий", label,
+                       day.strftime("%d.%m.%Y"), previous.strftime("%d.%m.%Y") if previous else "",
+                       last.strftime("%d.%m.%Y") if last else "", closing, opening, change,
+                       ". ".join(problems))
+            last, closing = day, end
+
+
+def check_statements(folder, accounts, cutoff=None):
+    history = defaultdict(lambda: defaultdict(set))
+    statement_records(folder, include_operations=False, history=history)
+    return list(continuity_issues(history, accounts, cutoff))
+
+
+def statement_records(folder, *, include_operations=True, history=None):
     balances, operations = defaultdict(set), defaultdict(set)
     paths = sorted(path for path in folder.iterdir() if path.is_file() and path.suffix.lower() == ".pdf")
     if not paths:
@@ -39,7 +91,17 @@ def statement_records(folder, *, include_operations=True):
         for page in text.split("\f"):
             header = HEADER.search(page)
             closing = CLOSING.search(page)
-            if not header or not closing:
+            if not header:
+                continue
+            if history is not None:
+                opening = OPENING.search(page)
+                prior = PREVIOUS.search(page)
+                history[header[2]][date(header[1])].add((
+                    date(prior[1]) if prior else None,
+                    signed_balance(*opening.groups()) if opening else None,
+                    signed_balance(*closing.groups()) if closing else None,
+                ))
+            if not closing:
                 continue
             day, account = header.groups()
             previous = PREVIOUS.search(page)

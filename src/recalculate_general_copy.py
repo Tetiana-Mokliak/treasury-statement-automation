@@ -197,7 +197,7 @@ def wait_for_calculation(excel, timeout=120):
         sleep(0.2)
 
 
-def recalculate(source, updated, destination, *, report="2м", session=None):
+def recalculate(source, updated, destination, *, report="2м", session=None, progress=None):
     form, annual, estimate, branches, balance_cell = REPORTS[report]
     order = list(calculation_order(annual, estimate, branches))
     source, updated, destination = (path.resolve() for path in (source, updated, destination))
@@ -208,7 +208,11 @@ def recalculate(source, updated, destination, *, report="2м", session=None):
         prepare_copy(source, updated, destination, order, form=form, branches=branches)
         directory = destination / form
         for index, (relative, dependencies) in enumerate(order, 1):
-            print(f"{report} [{index}/{len(order)}] {relative}", flush=True)
+            message = f"{report} [{index}/{len(order)}] {relative}"
+            if progress:
+                progress(index, len(order), message)
+            else:
+                print(message, flush=True)
             stage = "відкриття копії"
             try:
                 book = excel.Workbooks.Open(str(directory / relative), UpdateLinks=0)
