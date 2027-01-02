@@ -146,7 +146,7 @@ def match_group(key, indices, rows, open_book, result):
         if len(numbers) > len(candidates) or len(ibans) > 1:
             raise ValueError(f"Неоднозначний збіг, рядки Excel {numbers}")
         if len(numbers) < len(candidates) and any(
-                rows[i]["Колонка"] == "D" or
+                (rows[i]["Форма"] == "4-2м" and rows[i]["Колонка"] == "D") or
                 (path.parent.name == "Касові видатки ІД" and natural) for i in candidates):
             raise ValueError(f"Уточніть натуральну довідку, рядки Excel {numbers}")
         for i, n in zip(candidates, numbers):

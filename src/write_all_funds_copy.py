@@ -67,7 +67,7 @@ def add_income_sf(sheet, day, column, amount, description):
             or sheet["A44"].value != "Разом за місяць"):
         raise ValueError("Структура аркуша відрізняється від шаблону «Надходження СФ».")
 
-    target = 3 if column == "C" else 5
+    target = {"C": 3, "D": 4, "E": 5}[column]
     for row in range(3, 44):
         cells = sheet[row]
         if (all(cell.value is None and not isinstance(cell, MergedCell) for cell in cells[:7])
@@ -104,7 +104,9 @@ def write_single(sheet, day, title, column, kekv, amount, operation, description
         tuition = column == "C" and amount > 0 and not operation
         refund = column == "C" and amount < 0 and operation.endswith("D")
         utility = column == "E" and amount > 0 and operation.endswith("C")
-        if kekv or not (tuition or refund or utility):
+        paper = (column == "D" and amount > 0 and operation.endswith("C")
+                 and re.fullmatch(r"Макулатура \(\S(?:.*\S)?\)", description))
+        if kekv or not (tuition or refund or paper or utility):
             raise ValueError("Рядок не відповідає маршруту «Надходження СФ».")
         marker = f"СДО · {operation or 'Денний підсумок навчання'}"
         reject_repeat(sheet, day, marker, marker, 3, 43, daily_tuition=tuition)

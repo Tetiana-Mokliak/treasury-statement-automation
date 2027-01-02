@@ -40,6 +40,9 @@ def read_folder(folder):
         yield from rows
 
 
+WASTE_PAPER = re.compile(r"\bмакулатур(?:а|и|і|у|ою|о)\b", re.IGNORECASE)
+
+
 UTILITY_REIMBURSEMENT = re.compile(
     r"\bвідшкод[а-яіїєґ]*\b.*\b(?:вод[аиу]\b|водопостач\w*|водовідвед\w*|електроенерг\w*|теплопостач\w*)"
 )
@@ -314,6 +317,32 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
         if row[2].endswith("C"):
             key = date(row[0]), row[1], row[2]
             special_credits[key][tuple(row[:8]) + tuple(row[9:])] = row
+
+    for key, versions in special_credits.items():
+        day, account, operation = key
+        program, fund, _ = accounts[account][0]
+        if fund != "2" or key in included or len(versions) != 1:
+            continue
+        row = next(iter(versions.values()))
+        route = accounts.get(row[9], [])
+        if len(route) != 1 or route[0][2] != "25010200":
+            continue
+        amount = money(row[6])
+        if money(row[5]) or amount <= 0:
+            reason = "Перевірте дебет і кредит за ККД 25010200"
+        elif not WASTE_PAPER.search(row[7]):
+            reason = "ККД 25010200 · у призначенні не підтверджено макулатуру"
+        else:
+            payer = transit_payer(row, transit_rows, accounts).strip()
+            reason = "" if payer else "Потрібно підтвердити первинного платника в транзиті"
+        if reason:
+            add(day, "4-1м", program, amount=amount, operation=operation, description=row[7],
+                status=REVIEW, reason=reason, account=account)
+        else:
+            add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "D",
+                amount=amount, operation=operation, description=f"Макулатура ({payer})",
+                account=account)
+        included.add(key)
 
     for day, account, operation, amount, purpose in utility_reimbursements(accounts, funds["2"]):
         program = accounts[account][0][0]
