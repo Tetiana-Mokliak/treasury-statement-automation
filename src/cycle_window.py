@@ -218,7 +218,7 @@ class CycleWindow:
                 raise ValueError("Дата звірки раніша за останній погоджений запис.")
             with approved.open(encoding="utf-8-sig", newline="") as stream:
                 review = [row for row in csv.DictReader(stream, delimiter=";")
-                          if row["Статус"] == "Ручна перевірка"]
+                          if row["Статус"] in ("Ручна перевірка", "Потребує перевірки")]
             for row in review:
                 notify(f"Ручна перевірка · {row['Дата за']} · {row['КПКВ']} · {row.get('Причина', '')}")
             counts = Counter(row[2].parts[0] for row in rows)

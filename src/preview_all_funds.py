@@ -16,6 +16,7 @@ from preview_special_receipts import CERTIFICATE, preview_receipts
 from prior_year_returns import is_prior_year_return
 from read_sdo_pdf import read_pdf
 from sdo_mvp import date, load_accounts, money
+from posting_matches import CHECK, kind
 from tuition_preview import tuition_preview
 
 FORMS = {"0": "2м", "2": "4-1м", "3": "4-2м"}
@@ -58,7 +59,7 @@ def utility_reimbursements(accounts, rows):
         if debit or credit <= 0 or len(payer_matches) != 1 or payer_matches[0][2] != "25010300":
             continue
         normalized = purpose.casefold().replace("i", "і").replace("ï", "ї")
-        if UTILITY_REIMBURSEMENT.search(normalized):
+        if UTILITY_REIMBURSEMENT.search(normalized) or kind(normalized) == "оренда":
             yield day, account, operation, credit, purpose
 
 
@@ -321,8 +322,11 @@ def preview_all(accounts, rows, *, confirmed_refunds=None):
         payer = transit_payer(next(iter(versions.values())), transit_rows, accounts) if len(versions) == 1 else ""
         if payer:
             description = f"{purpose} ({payer})"
+            rent = kind(purpose) == "оренда"
             add(day, "4-1м", program, f"Надходження СФ ({day:%m}).xlsx", "E",
-                amount=amount, operation=operation, description=description, account=account)
+                amount=amount, operation=operation, description=description, account=account,
+                status=CHECK if rent else READY,
+                reason="Оренда · перевірте запис у колонці E" if rent else "")
         else:
             add(day, "4-1м", program, amount=amount, operation=operation, description=purpose,
                 status=REVIEW, reason="Потрібно підтвердити первинного платника в транзиті", account=account)

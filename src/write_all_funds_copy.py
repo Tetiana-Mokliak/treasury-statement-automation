@@ -17,6 +17,7 @@ from openpyxl.comments import Comment
 
 from cash_rules import cash_kekv, is_restoration, normalized
 from prior_year_returns import RETURN
+from posting_matches import AUTO, MANUAL, READY, match_rows
 from result_paths import staging_directory
 from sdo_mvp import ZERO, date, money
 from write_general_funding_copy import add_general_row
@@ -215,6 +216,29 @@ def preserve_external_links(source, target):
         raise ValueError(f"{target.name}: {error}") from error
 
 
+def verify_matches(preview, open_book):
+    with preview.open(encoding="utf-8-sig", newline="") as stream:
+        items = list(csv.DictReader(stream, delimiter=";"))
+
+    def scope(item):
+        return tuple(item[k] for k in ("Дата за", "Форма", "КПКВ", "Книга"))
+
+    selected = {scope(item) for item in items if item["Погоджено"].strip().casefold() == "так"}
+    # Зіставляємо повні групи, включно з уже знайденими ручними рядками.
+    relevant = [item for item in items if scope(item) in selected or item["Статус"] in (AUTO, MANUAL)]
+    matches = match_rows(relevant, BOOKS, open_book)
+    for i, item in enumerate(relevant):
+        previous = item["Статус"]
+        current, reason = matches.get(i, (READY, ""))
+        approved = item["Погоджено"].strip().casefold() == "так"
+        if (approved and current != READY) or (previous in (AUTO, MANUAL) and previous != current):
+            prefix = "Операцію вже знайдено. " if current in (MANUAL, AUTO) else ""
+            raise ValueError(
+                f"{item['Книга']} · КПКВ {item['КПКВ']} · {item['Дата за']} · "
+                f"{prefix}{current}. {reason} Запис зупинено. Сформуйте новий перегляд."
+            )
+
+
 def write_approved(preview, source, destination):
     rows = list(read_approved(preview))
     if not rows:
@@ -233,6 +257,9 @@ def write_approved(preview, source, destination):
                 books[relative] = book
             return books[relative]
 
+        # Не видавати копії книг, відкритих лише для звірки.
+        verify_matches(preview, open_book)
+        targets = {row[2] for row in rows}
         for day, program, path, column, kekv, amount, operation, description in rows:
             title = path.parent.name
             if (title == "Надходження ІД" and column == "D") or (
@@ -268,6 +295,8 @@ def write_approved(preview, source, destination):
         with staging_directory(destination.parent) as temporary:
             staged = Path(temporary) / "result"
             for path, book in books.items():
+                if path not in targets:
+                    continue
                 target = staged / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 book.save(target)

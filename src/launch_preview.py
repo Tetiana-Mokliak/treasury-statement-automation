@@ -27,7 +27,9 @@ from reconcile_general_balances import (
 )
 from read_sdo_pdf import find_pdftotext
 from sdo_mvp import date, load_accounts
-from write_all_funds_copy import read_approved, write_approved
+from write_all_funds_copy import BOOKS, read_approved, write_approved
+from posting_matches import match_rows
+from daily_books import CURRENT
 
 
 SETTINGS_FIELDS = {
@@ -175,7 +177,24 @@ def check_program_sheets(source, rows, *, annual=True):
                          "\n".join(missing))
 
 
-def create_preview(folder, accounts, output, *, confirmations=None):
+def mark_existing(items, source):
+    with ExitStack() as stack:
+        books = {}
+
+        def open_book(relative):
+            if relative not in books:
+                # Для службових коментарів потрібен звичайний режим openpyxl.
+                book = load_workbook(source / relative, keep_links=False)
+                stack.callback(book.close)
+                books[relative] = book
+            return books[relative]
+
+        for i, (status, reason) in match_rows(items, BOOKS, open_book).items():
+            items[i]["Статус"] = status
+            items[i]["Причина"] = reason
+
+
+def create_preview(folder, accounts, output, *, confirmations=None, source=None):
     mapping = load_accounts(accounts)
     rows = preview_all(mapping, read_folder(folder),
                        confirmed_refunds=confirmations)
@@ -186,14 +205,23 @@ def create_preview(folder, accounts, output, *, confirmations=None):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Перегляд"
-    for values in csv.reader(buffer, delimiter=";"):
-        sheet.append(["", *values])
+    reader = csv.DictReader(buffer, delimiter=";")
+    items = list(reader)
+    if source is not None:
+        mark_existing(items, source)
+    elif any(item["Статус"] == READY and date(item["Дата за"]).year == 2027 for item in items):
+        raise ValueError("Виберіть папку вихідних книг для перевірки ручних записів.")
+    sheet.append(["", *reader.fieldnames])
+    for item in items:
+        sheet.append(["", *item.values()])
         for cell in sheet[sheet.max_row]:
             cell.data_type = "s"
     sheet["A1"] = "Погоджено"
     sheet.freeze_panes = "B2"
     sheet.auto_filter.ref = sheet.dimensions
     sheet.column_dimensions["A"].width = 15
+    sheet.column_dimensions["K"].width = 32
+    sheet.column_dimensions["L"].width = 78
     history = defaultdict(lambda: defaultdict(set))
     _, operations = statement_records(folder, history=history)
     alerts = list(account_alerts(mapping, history, operations))
@@ -564,7 +592,10 @@ def prepare_preview(folder, accounts, settings, settings_file, *, confirmations=
     results = preview_directory(settings)
     accounts = store_accounts(accounts, settings_file)
     output = result_directory(results, "sdo-preview-")
-    path = create_preview(folder, accounts, output, confirmations=confirmations)
+    source = results / CURRENT
+    if not source.is_dir():
+        source = Path(settings["source"]) if settings.get("source") else None
+    path = create_preview(folder, accounts, output, confirmations=confirmations, source=source)
     save_settings(settings_file, {
         **settings,
         "accounts": str(accounts),
